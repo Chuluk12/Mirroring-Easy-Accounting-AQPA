@@ -3371,6 +3371,10 @@ def api_monitoring_mf():
     if not check_permission("akuntansi"):
         return jsonify({"message": "Akses ditolak"}), 403
 
+    fee_type = request.args.get("fee_type", "MF").strip().upper()
+    if fee_type not in {"MF", "CF"}:
+        return jsonify({"message": "Jenis fee tidak valid"}), 400
+    fee_prefix = f"AI-{fee_type}-"
     search = request.args.get("search", "").strip()
     date_from = request.args.get("date_from", "").strip()
     date_to = request.args.get("date_to", "").strip()
@@ -3379,11 +3383,11 @@ def api_monitoring_mf():
     offset = max(int(request.args.get("offset", 0)), 0)
     limit = min(max(int(request.args.get("limit", 50)), 1), 500)
     conditions = [
-        "UPPER(TRIM(COALESCE(ai.INVOICENO, ''))) STARTING WITH 'AI-MF-'",
+        "UPPER(TRIM(COALESCE(ai.INVOICENO, ''))) STARTING WITH ?",
         "det.ITEMNO IS NOT NULL",
         "(ai.ISDP IS NULL OR ai.ISDP = 0)",
     ]
-    params = []
+    params = [fee_prefix]
     if date_from:
         conditions.append("ai.INVOICEDATE >= ?")
         params.append(date_from)
@@ -3646,6 +3650,11 @@ def api_monitoring_mf_monthly():
     if not check_permission("akuntansi"):
         return jsonify({"message": "Akses ditolak"}), 403
 
+    fee_type = request.args.get("fee_type", "MF").strip().upper()
+    if fee_type not in {"MF", "CF"}:
+        return jsonify({"message": "Jenis fee tidak valid"}), 400
+    fee_prefix = f"AI-{fee_type}-"
+
     try:
         year = int(request.args.get("year") or datetime.now().year)
         if year < 2000 or year > 2100:
@@ -3679,12 +3688,12 @@ def api_monitoring_mf_monthly():
                 END
             FROM APINV ai
             JOIN APITMDET det ON det.APINVOICEID = ai.APINVOICEID
-            WHERE UPPER(TRIM(COALESCE(ai.INVOICENO, ''))) STARTING WITH 'AI-MF-'
+            WHERE UPPER(TRIM(COALESCE(ai.INVOICENO, ''))) STARTING WITH ?
               AND ai.INVOICEDATE >= ?
               AND ai.INVOICEDATE < ?
               AND (ai.ISDP IS NULL OR ai.ISDP = 0)
             ORDER BY ai.INVOICEDATE, ai.INVOICENO, det.SEQ
-        """, [date_from, date_to])
+        """, [fee_prefix, date_from, date_to])
         invoice_map = {}
         for invoice_id, invoice_no, invoice_date, net_amount, item_description, finance_paid in cur.fetchall():
             key = int(invoice_id or 0)
@@ -3697,7 +3706,7 @@ def api_monitoring_mf_monthly():
                     "marketing_names": [],
                 }
             description = str(item_description or "").strip()
-            marker = " MF-ATAS PO :"
+            marker = f" {fee_type}-ATAS PO :"
             if marker in description.upper():
                 marketing_name = description[:description.upper().index(marker)].strip()
                 if marketing_name and marketing_name.upper() not in {
