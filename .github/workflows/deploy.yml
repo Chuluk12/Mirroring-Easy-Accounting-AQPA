@@ -47,6 +47,7 @@ jobs:
           script: |
             set -eu
             cd ~/serverweb/services/Mirroring-Easy-Accounting-AQPA
+            git config --global --add safe.directory "$(pwd)"
             git fetch origin main
             git checkout main
             git merge --ff-only origin/main
