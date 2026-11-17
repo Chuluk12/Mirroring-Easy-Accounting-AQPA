@@ -45,6 +45,14 @@ jobs:
           timeout: 60s
           command_timeout: 25m
           script: |
+            set -eu
             cd ~/serverweb/services/Mirroring-Easy-Accounting-AQPA
-            git pull origin main
-            docker compose up -d --build
+            git fetch origin main
+            git checkout main
+            git merge --ff-only origin/main
+            deployed_commit="$(git rev-parse HEAD)"
+            expected_commit="${{ github.sha }}"
+            echo "Deployed source commit: ${deployed_commit}"
+            echo "Expected source commit: ${expected_commit}"
+            test "${deployed_commit}" = "${expected_commit}"
+            docker compose up -d --build --force-recreate
