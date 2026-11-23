@@ -357,7 +357,8 @@ const EXPORT_COLUMNS = [
   { key: 'hpp_easy', label: 'HPP Easy Sebelum Koreksi', type: 'currency', permissionKey: 'nilai_hpp' },
   { key: 'gross_profit', label: 'Gross Profit', type: 'currency' },
   { key: 'delivery', label: 'Delivery Purch', type: 'currency' },
-  { key: 'delivery_ju', label: 'Delivery JU', type: 'currency' },
+  { key: 'packing_cost', label: 'Packing Cost', type: 'currency' },
+  { key: 'total_delivery_cost', label: 'Total Delivery Cost', type: 'currency' },
   { key: 'cf', label: 'CF', type: 'currency' },
   { key: 'cf_pct', label: 'CF %', type: 'number' },
   { key: 'mf', label: 'MF', type: 'currency' },
@@ -527,19 +528,18 @@ export default function ProfitLoss() {
       ),
     },
     {
-      title: 'Delivery JU',
-      dataIndex: 'delivery_ju',
+      title: 'Packing Cost',
+      dataIndex: 'packing_cost',
       width: 145,
       align: 'right',
-      render: (value, record) => (
-        <DeliveryReferenceCell
-          value={value}
-          details={record.delivery_ju_details}
-          color="#722ed1"
-          type="ju"
-          fallbackTitle={record.no_jurnal_delivery_ju}
-        />
-      ),
+      render: formatCurrency,
+    },
+    {
+      title: 'Total Delivery Cost',
+      dataIndex: 'total_delivery_cost',
+      width: 145,
+      align: 'right',
+      render: formatCurrency,
     },
     {
       title: 'CF',
@@ -602,7 +602,6 @@ export default function ProfitLoss() {
         <Col xs={12} lg={4}><Card><Statistic title="Jumlah" value={formatCurrency(summary.total_jumlah)} /></Card></Col>
         <Col xs={12} lg={4}><Card><Statistic title="Nilai HPP" value={formatCurrency(summary.total_hpp)} valueStyle={{ color: '#ff7a00' }} /></Card></Col>
         <Col xs={12} lg={4}><Card><Statistic title="Delivery Purch" value={formatCurrency(summary.total_delivery)} valueStyle={{ color: '#1677ff' }} /></Card></Col>
-        <Col xs={12} lg={4}><Card><Statistic title="Delivery JU" value={formatCurrency(summary.total_delivery_ju)} valueStyle={{ color: '#722ed1' }} /></Card></Col>
         <Col xs={12} lg={4}><Card><Statistic title="Total Biaya" value={formatCurrency(summary.total_biaya)} valueStyle={{ color: '#d46b08' }} /></Card></Col>
         <Col xs={12} lg={4}><Card><Statistic title="Laba Operasi" value={formatCurrency(summary.laba_operasi)} valueStyle={{ color: summary.laba_operasi >= 0 ? '#00a92f' : '#d41452' }} /></Card></Col>
         <Col xs={12} lg={4}><Card><Statistic title="Gross Profit" value={formatCurrency(summary.gross_profit)} valueStyle={{ color: summary.gross_profit >= 0 ? '#00a92f' : '#d41452' }} /></Card></Col>
@@ -651,7 +650,7 @@ export default function ProfitLoss() {
           columns={columns}
           dataSource={data}
           loading={loading}
-          scroll={{ x: 2170, y: 'calc(100vh - 180px)' }}
+           scroll={{ x: 2460, y: 'calc(100vh - 180px)' }}
           size="small"
           pagination={{
             ...pagination,

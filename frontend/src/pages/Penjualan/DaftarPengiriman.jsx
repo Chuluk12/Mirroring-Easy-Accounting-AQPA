@@ -22,6 +22,11 @@ const { Text }       = Typography
 
 const formatQty = (val) =>
   parseFloat(val || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 })
+const formatCurrency = (val, currency = 'IDR') => new Intl.NumberFormat('id-ID', {
+  style: 'currency',
+  currency: currency || 'IDR',
+  maximumFractionDigits: 2,
+}).format(Number(val || 0))
 const getCurrentMonthRange = () => [dayjs().startOf('month'), dayjs().endOf('month')]
 
 // ─── CSV Export (tanpa library eksternal) ────────────────────────────────────
@@ -39,6 +44,10 @@ const DO_EXPORT_COLS = [
   { key: 'no_pengiriman',   label: 'No Pengiriman Barang' },
   { key: 'tgl_pengiriman',  label: 'Tgl Pengiriman Barang', type: 'date' },
   { key: 'status_do',       label: 'Status DO (Pengiriman)' },
+  { key: 'valuasi_do',      label: 'Valuasi DO',        type: 'number' },
+  { key: 'mata_uang_valuasi_do', label: 'Mata Uang Valuasi DO' },
+  { key: 'status_valuasi_do', label: 'Status Valuasi DO' },
+  { key: 'waktu_valuasi_do', label: 'Waktu Valuasi DO', type: 'date' },
   { key: 'no_barang',       label: 'No Barang' },
   { key: 'deskripsi_barang',label: 'Deskripsi Barang' },
   { key: 'qty_so',          label: 'Qty SO',          type: 'number' },
@@ -250,6 +259,23 @@ const orderedColumns = [
           : 'red'
       return v ? <Tag color={color}>{v}</Tag> : '-'
     },
+  },
+  {
+    title: 'Valuasi DO', dataIndex: 'valuasi_do', key: 'valuasi_do',
+    width: 165, align: 'right',
+    render: (value, record) => value === undefined || value === null
+      ? '-'
+      : formatCurrency(value, record.mata_uang_valuasi_do),
+  },
+  {
+    title: 'Status Valuasi', dataIndex: 'status_valuasi_do', key: 'status_valuasi_do',
+    width: 140,
+    render: value => value ? <Tag color="blue">{value}</Tag> : '-',
+  },
+  {
+    title: 'Waktu Valuasi', dataIndex: 'waktu_valuasi_do', key: 'waktu_valuasi_do',
+    width: 165,
+    render: value => value ? dayjs(value).format('DD/MM/YYYY HH:mm') : '-',
   },
   {
     title: 'No. Barang', dataIndex: 'no_barang', key: 'no_barang',
@@ -596,7 +622,7 @@ export default function DaftarPengiriman() {
           loading={loading}
           size="small"
           sticky={{ offsetHeader: 0 }}
-          scroll={{ x: 2940, y: 'calc(100vh - 360px)' }}
+          scroll={{ x: 3410, y: 'calc(100vh - 360px)' }}
           pagination={{
             ...pagination,
             showSizeChanger: true,

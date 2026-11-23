@@ -10,8 +10,6 @@ from decimal import Decimal
 from pathlib import Path
 import locale
 import json
-import urllib.error
-import urllib.request
 from auth import (
     init_db, get_user, get_user_permissions,
     get_all_users, get_user_by_id, create_user, delete_user, update_user_password, verify_password,
@@ -44,6 +42,18 @@ from flask_apispec import FlaskApiSpec
 from apispec import APISpec
 from apispec.ext.marshmallow import MarshmallowPlugin
 from profit_loss_service_hpp import load_service_hpp_sources, apply_service_hpp
+try:
+    from delivery_order_consumer import (
+        delivery_order_consumer,
+        ensure_delivery_order_cost_table,
+        get_delivery_order_costs,
+        get_delivery_order_valuations,
+    )
+except ImportError:
+    delivery_order_consumer = None
+    ensure_delivery_order_cost_table = None
+    get_delivery_order_costs = None
+    get_delivery_order_valuations = None
 
 if not hasattr(locale, "resetlocale"):
     def _resetlocale(category=locale.LC_ALL):
@@ -118,12 +128,7 @@ def load_env_file(path):
 load_env_file(Path(__file__).with_name(".env"))
 
 DRIVER_INTEGRATION_API_KEY = os.getenv("DRIVER_INTEGRATION_API_KEY", "").strip()
-SHIPMENT_TRACKING_URL = os.getenv(
-    "SHIPMENT_TRACKING_URL",
-    "https://driverapp.aqpa-indonesia.com/api/integration/shipment-tracking",
-).strip()
-SHIPMENT_TRACKING_API_KEY = os.getenv("SHIPMENT_TRACKING_API_KEY", "").strip()
-SHIPMENT_TRACKING_TIMEOUT = float(os.getenv("SHIPMENT_TRACKING_TIMEOUT", "5"))
+NATS_DELIVERY_COST_ENABLED = os.getenv("NATS_DELIVERY_COST_ENABLED", "0").lower() in {"1", "true", "yes"}
 
 DB_CONFIG = {
     "host": os.getenv("EASY_DB_HOST", "192.168.10.5"),
@@ -223,6 +228,7 @@ MODULE_COLUMNS = {
         "no_pelanggan", "nama_pelanggan", "no_po",
         "no_pengiriman", "tgl_pengiriman", "no_barang", "deskripsi_barang",
         "qty_so", "qty_shipped", "stok_barang", "uom", "no_do", "deskripsi",
+        "valuasi_do", "mata_uang_valuasi_do", "status_valuasi_do", "waktu_valuasi_do",
         "status_so", "status_do", "umur", "keterangan_so", "remark", "row_key",
     ],
     "waktu_pengiriman": [
@@ -315,7 +321,7 @@ MODULE_COLUMNS = {
         "no_faktur", "no_do", "no_so", "tgl_faktur", "no_barang", "deskripsi_barang",
         "qty_faktur", "uom", "harga_satuan", "jumlah", "nilai_hpp", "hpp_reference",
         "delivery", "delivery_details", "delivery_ju", "delivery_ju_details",
-        "packing_cost", "delivery_cost", "cf", "cf_pct", "cf_details", "mf", "mf_pct", "mf_details",
+        "packing_cost", "total_delivery_cost", "cf", "cf_pct", "cf_details", "mf", "mf_pct", "mf_details",
         "biaya_project", "biaya_project_details", "total_biaya", "laba_operasi",
         "gross_profit", "margin_pct", "no_pelanggan", "nama_pelanggan",
         "no_po", "marketing", "no_delivery", "no_jurnal_delivery_ju",
@@ -434,7 +440,7 @@ MODULE_REQUIRED_RESPONSE_KEYS = {
     "hpp": ["no_barang", "sales_details"],
     "profit_loss": [
         "no_faktur", "no_barang", "no_so", "delivery_details", "delivery_ju_details",
-        "packing_cost", "delivery_cost", "cf_pct", "cf_details", "mf_pct", "mf_details", "biaya_project_details",
+        "packing_cost", "total_delivery_cost", "cf_pct", "cf_details", "mf_pct", "mf_details", "biaya_project_details",
     ],
     "aset": ["no_aktiva"],
     "aset_bangunan": ["tanggal", "no_project", "nilai"],
@@ -14098,60 +14104,29 @@ def _profit_loss_project_cost_map(cur, rows, precomputed_cf_map=None, precompute
     }
 
 
-def _shipment_tracking_cost_map(rows):
-    """Load shipment costs once and index them by normalized SO number."""
-    no_sos = sorted({
-        str(row.get("no_so") or "").strip().upper()
+def _delivery_order_cost_map(rows):
+    if get_delivery_order_costs is None:
+        return {}
+    no_dos = {
+        str(row.get("no_do") or "").strip().upper()
         for row in rows
-        if str(row.get("no_so") or "").strip()
-    })
-    if not no_sos or not SHIPMENT_TRACKING_URL or not SHIPMENT_TRACKING_API_KEY:
+        if str(row.get("no_do") or "").strip()
+    }
+    if not no_dos:
+        return {}
+    try:
+        return get_delivery_order_costs(no_dos)
+    except Exception as error:
+        app.logger.warning("Gagal memuat biaya delivery order dari NATS: %s", error)
         return {}
 
-    headers = {
-        "X-API-Key": SHIPMENT_TRACKING_API_KEY,
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-    }
-    result = {}
-    for start in range(0, len(no_sos), 500):
-        payload = json.dumps({"no_so": no_sos[start:start + 500]}).encode("utf-8")
-        request = urllib.request.Request(
-            SHIPMENT_TRACKING_URL,
-            data=payload,
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=SHIPMENT_TRACKING_TIMEOUT) as response:
-                body = json.loads(response.read().decode("utf-8"))
-        except (OSError, ValueError, urllib.error.URLError) as error:
-            print(f"Warning shipment tracking unavailable: {error}")
-            continue
 
-        entries = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), list) else body
-        if isinstance(entries, dict):
-            entries = [entries]
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            no_so = str(entry.get("no_so") or "").strip().upper()
-            if no_so:
-                result[no_so] = {
-                    "packing_cost": _to_float(entry.get("packing_cost")),
-                    "delivery_cost": _to_float(entry.get("delivery_cost")),
-                }
-    return result
-
-
-def _enrich_profit_loss_shipment_costs(rows):
-    shipment_costs = _shipment_tracking_cost_map(rows)
+def _enrich_profit_loss_delivery_order_costs(rows):
+    delivery_costs = _delivery_order_cost_map(rows)
     for row in rows:
-        costs = shipment_costs.get(str(row.get("no_so") or "").strip().upper(), {})
+        costs = delivery_costs.get(str(row.get("no_do") or "").strip().upper(), {})
         row["packing_cost"] = costs.get("packing_cost", 0.0)
-        row["delivery_cost"] = costs.get("delivery_cost", 0.0)
+        row["total_delivery_cost"] = costs.get("total_logistics_cost", 0.0)
     return rows
 
 
@@ -14876,7 +14851,7 @@ def _build_profit_loss_rows(cur, date_from="", date_to="", search="", marketing=
             row for row in data
             if search_lower in " ".join(str(value or "").lower() for value in row.values())
         ]
-    _enrich_profit_loss_shipment_costs(data)
+    _enrich_profit_loss_delivery_order_costs(data)
     return sorted(data, key=lambda row: (row["tgl_faktur"], row["no_faktur"], row["no_barang"]), reverse=True)
 
 
@@ -14924,7 +14899,7 @@ PROFIT_LOSS_EXPORT_COLUMNS = {
     "delivery",
     "delivery_ju",
     "packing_cost",
-    "delivery_cost",
+    "total_delivery_cost",
     "cf",
     "cf_pct",
     "mf",
@@ -18447,6 +18422,19 @@ def _build_sales_delivery_monitor_rows(rows):
     return data
 
 
+def _apply_delivery_order_valuations(rows):
+    if get_delivery_order_valuations is None or not rows:
+        return rows
+    try:
+        valuations = get_delivery_order_valuations(row.get("no_do") for row in rows)
+    except Exception as error:
+        app.logger.warning("Gagal memuat valuasi DO dari NATS: %s", error)
+        return rows
+    for row in rows:
+        row.update(valuations.get(str(row.get("no_do") or "").strip().upper(), {}))
+    return rows
+
+
 def _is_delivery_number_search(search):
     value = str(search or "").strip().upper()
     if not value:
@@ -18583,7 +18571,7 @@ def _api_penjualan_do_by_delivery_number(
     """, params)
     total_rows = int((cur.fetchone() or [0])[0] or 0)
 
-    data = _build_sales_delivery_monitor_rows(rows)
+    data = _apply_delivery_order_valuations(_build_sales_delivery_monitor_rows(rows))
     so_summary = {}
     for row in data:
         so_summary.setdefault(row["no_pesanan"], row["status_do"])
@@ -18721,7 +18709,7 @@ def api_penjualan_do():
 
         con.close()
 
-        data = _build_sales_delivery_monitor_rows(rows)
+        data = _apply_delivery_order_valuations(_build_sales_delivery_monitor_rows(rows))
         return jsonify({
             "data":      filter_record_columns("penjualan_do", data),
             "total_rows": total_rows,
@@ -18849,7 +18837,7 @@ def api_penjualan_do_export():
         rows = cur.fetchall()
         con.close()
 
-        data = _build_sales_delivery_monitor_rows(rows)
+        data = _apply_delivery_order_valuations(_build_sales_delivery_monitor_rows(rows))
         return jsonify({"data": filter_record_columns("penjualan_do", data), "total_rows": len(data)})
 
     except Exception as e:
@@ -21654,6 +21642,10 @@ def background_sync():
 if __name__ == "__main__":
     init_db()
     init_baseline()
+    if NATS_DELIVERY_COST_ENABLED and delivery_order_consumer is not None:
+        ensure_delivery_order_cost_table()
+        delivery_order_thread = threading.Thread(target=delivery_order_consumer, daemon=True)
+        delivery_order_thread.start()
     thread = threading.Thread(target=background_sync)
     thread.daemon = True
     thread.start()
