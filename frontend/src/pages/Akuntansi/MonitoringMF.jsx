@@ -38,7 +38,9 @@ const EXPORT_COLUMNS = [
   { key: 'marketing', label: 'Nama Marketing' },
 ]
 
-export default function MonitoringMF() {
+export default function MonitoringMF({ feeType = 'MF' }) {
+  const feeCode = feeType === 'CF' ? 'CF' : 'MF'
+  const feeLabel = feeCode === 'CF' ? 'Commitment Fee' : 'Marketing Fee'
   const { user } = useAuth()
   const [rows, setRows] = useState([])
   const [summary, setSummary] = useState({})
@@ -62,6 +64,7 @@ export default function MonitoringMF() {
     setLoading(true)
     try {
       const params = { offset: (page - 1) * pageSize, limit: pageSize }
+      params.fee_type = feeCode
       if (filters.search) params.search = filters.search
       if (filters.status) params.status = filters.status
       if (filters.marketing) params.marketing = filters.marketing
@@ -90,7 +93,7 @@ export default function MonitoringMF() {
   const fetchMonthly = useCallback(async year => {
     setMonthlyLoading(true)
     try {
-      const response = await api.get('/api/monitoring-mf/monthly', { params: { year } })
+      const response = await api.get('/api/monitoring-mf/monthly', { params: { year, fee_type: feeCode } })
       setMonthlyRows(response.data.data || [])
       setMonthlyTotals(response.data.monthly || [])
       setMonthlySummary(response.data.summary || {})
@@ -122,6 +125,7 @@ export default function MonitoringMF() {
       for (let offset = 0; offset < pagination.total; offset += 500) {
         const filters = filtersRef.current
         const params = { offset, limit: 500 }
+        params.fee_type = feeCode
         if (filters.search) params.search = filters.search
         if (filters.status) params.status = filters.status
         if (filters.marketing) params.marketing = filters.marketing
@@ -134,7 +138,7 @@ export default function MonitoringMF() {
         name: 'Monitoring MF',
         columns: filterExportColumnsByPermission('monitoring_mf', EXPORT_COLUMNS, user),
         rows: allRows,
-      }], 'MonitoringMarketingFee')
+      }], `Monitoring${feeCode}Fee`)
     } catch (error) {
       message.error(getApiErrorMessage(error, 'Gagal mengekspor Monitoring Marketing Fee'))
     } finally {
@@ -165,7 +169,7 @@ export default function MonitoringMF() {
         ],
         rows: monthlyTotals,
       },
-    ], `RekapMarketingFee${monthlyYear}`)
+    ], `Rekap${feeCode}Fee${monthlyYear}`)
   }
 
   const columns = [
@@ -230,7 +234,7 @@ export default function MonitoringMF() {
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Card
-        title={<span><LineChartOutlined style={{ marginRight: 8, color: '#1a73e8' }} />Monitoring Marketing Fee</span>}
+        title={<span><LineChartOutlined style={{ marginRight: 8, color: '#1a73e8' }} />Monitoring {feeLabel}</span>}
         extra={<Space wrap>
           <RangePicker value={range} format="DD/MM/YYYY" onChange={dates => applyFilters({ range: dates || [null, null] })} placeholder={['Tgl Dari', 'Tgl Sampai']} />
           <Select
@@ -253,12 +257,12 @@ export default function MonitoringMF() {
         </Space>}
       >
         <Text type="secondary" style={{ display: 'block', marginBottom: 14, fontSize: 12 }}>
-          Faktur AI-MF dari Easy Accounting dicocokkan ke barang MF, Sales Order, harga acuan, dan saldo persediaan.
+          Faktur AI-{feeCode} dari Easy Accounting dicocokkan ke barang {feeCode}, Sales Order, harga acuan, dan saldo persediaan.
         </Text>
-        {loadError && <Alert type="error" showIcon message="Data Marketing Fee gagal dimuat" description={loadError} style={{ marginBottom: 14 }} />}
+        {loadError && <Alert type="error" showIcon message={`Data ${feeLabel} gagal dimuat`} description={loadError} style={{ marginBottom: 14 }} />}
         <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
           <Col xs={12} md={6}><Statistic title="Total Faktur" value={summary.jumlah_transaksi || 0} /></Col>
-          <Col xs={12} md={6}><Statistic title="Total Nilai MF" value={currency(summary.total_nilai_mf)} prefix="Rp" /></Col>
+          <Col xs={12} md={6}><Statistic title={`Total Nilai ${feeCode}`} value={currency(summary.total_nilai_mf)} prefix="Rp" /></Col>
           <Col xs={12} md={6}><Statistic title="Sudah Dibayar Finance" value={summary.jumlah_sudah_dibayar_finance || 0} valueStyle={{ color: '#389e0d' }} /></Col>
           <Col xs={12} md={6}><Statistic title="Belum Dibayar Finance" value={summary.jumlah_belum_dibayar_finance || 0} valueStyle={{ color: '#d46b08' }} /></Col>
         </Row>
@@ -270,12 +274,12 @@ export default function MonitoringMF() {
           scroll={{ x: 2500 }}
           pagination={{ ...pagination, showSizeChanger: true, pageSizeOptions: ['20', '50', '100'], showTotal: total => `${total.toLocaleString('id-ID')} baris` }}
           onChange={pager => fetchRows(pager.current, pager.pageSize)}
-          locale={{ emptyText: 'Tidak ada data Marketing Fee pada periode ini' }}
+          locale={{ emptyText: `Tidak ada data ${feeLabel} pada periode ini` }}
           size="small"
         />
       </Card>
       <Card
-        title="Rekap Bulanan Marketing Fee"
+        title={`Rekap Bulanan ${feeLabel}`}
         extra={<Space wrap>
           <Select
             value={monthlyYear}
@@ -289,7 +293,7 @@ export default function MonitoringMF() {
         </Space>}
       >
         <Text type="secondary" style={{ display: 'block', marginBottom: 14, fontSize: 12 }}>
-          Rekap mencakup semua faktur AI-MF non-DP. Status lunas berarti faktur sudah lunas dan seluruh barang MF dihentikan; nilai lunas/belum lunas memakai nilai bersih setelah PPh 21. Data bank dan rekening diambil dari master pegawai jika nama marketing cocok.
+          Rekap mencakup semua faktur AI-{feeCode} non-DP. Status lunas berarti faktur sudah lunas dan seluruh barang {feeCode} dihentikan; nilai lunas/belum lunas memakai nilai bersih setelah PPh 21. Data bank dan rekening diambil dari master pegawai jika nama marketing cocok.
         </Text>
         <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
           <Col xs={12} md={4}><Statistic title="Jumlah Pengajuan" value={monthlySummary.total_pengajuan || 0} /></Col>
