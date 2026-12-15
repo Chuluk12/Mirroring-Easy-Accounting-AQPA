@@ -5,21 +5,19 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const devPort = Number(env.VITE_DEV_PORT || 5173)
   const previewPort = Number(env.VITE_PREVIEW_PORT || 4173)
-  const allowedHosts = ['mirror.aqpa-indonesia.com', 'akurasi.aqpa-indonesia.com']
-
   return {
     plugins: [react()],
     server: {
       host: '0.0.0.0',
       port: devPort,
       strictPort: false,
-      allowedHosts,
+      allowedHosts: true,
     },
     preview: {
       host: '0.0.0.0',
       port: previewPort,
       strictPort: false,
-      allowedHosts,
+      allowedHosts: true,
     },
     build: {
       rollupOptions: {
