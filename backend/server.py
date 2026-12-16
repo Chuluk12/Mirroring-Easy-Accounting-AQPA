@@ -184,7 +184,7 @@ MODULE_COLUMNS = {
         "row_key", "status", "status_color",
     ],
     "pembelian": [
-        "no_pembelian", "tgl_pembelian", "tgl_ekspetasi", "top",
+        "no_pembelian", "tgl_pembelian", "tgl_ekspetasi", "top", "currency", "revision",
         "no_permintaan", "tgl_permintaan", "tgl_target_permintaan",
         "so_no", "tgl_so", "est_kirim_so", "nama_pelanggan_so",
         "no_po_customer_so", "salesman_so", "no_barang_so", "deskripsi_barang_so",
@@ -7739,9 +7739,12 @@ def _get_pembelian_data(options=None):
                 po.FREIGHT,
                 tm.TERMNAME,
                 tm.NETDAYS,
-                po.POID
+                po.POID,
+                currency.CURRENCYNAME,
+                det.ITEMRESERVED11
             FROM PO po
             LEFT JOIN PERSONDATA pd ON pd.ID = po.VENDORID
+            LEFT JOIN CURRENCY currency ON currency.CURRENCYID = pd.CURRENCYID
             LEFT JOIN USERS u ON u.USERID = po.USERID
             LEFT JOIN PODET det     ON det.POID = po.POID
             LEFT JOIN REQUISITION rq ON rq.REQID = det.REQID
@@ -7787,6 +7790,8 @@ def _get_pembelian_data(options=None):
                 "no_pembelian": str(row[0] or "").strip(), "tgl_pembelian": str(row[1]) if row[1] else "",
                 "tgl_ekspetasi": str(row[2]) if row[2] else "",
                 "top": str(row[29] or "").strip() if len(row) > 29 and row[29] else (f"{int(row[30])} Hari" if len(row) > 30 and row[30] is not None else ""),
+                "currency": str(row[32] or "").strip(),
+                "revision": str(row[33] or "").strip(),
                 "no_permintaan": str(row[16] or "").strip(), "tgl_permintaan": str(row[17]) if row[17] else "",
                 "tgl_target_permintaan": str(row[18]) if row[18] else "",
                 "so_no": str(row[19] or "").strip(),
