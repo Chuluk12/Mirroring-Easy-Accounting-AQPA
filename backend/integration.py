@@ -1,4 +1,5 @@
 import hmac
+import logging
 import math
 from datetime import datetime
 
@@ -304,9 +305,18 @@ def create_integration_blueprint(
     get_pembelian_by_no=None,
     get_penjualan_so_item_oriented_header=None,
     get_penjualan_so_item_oriented_item=None,
+    purchase_order_publisher=None,
 ):
     integration = Blueprint("integration", __name__, url_prefix="/api/integration")
     pembelian_columns_set = available_pembelian_columns or []
+
+    def publish_purchase_order(kind, payload):
+        if not purchase_order_publisher:
+            return
+        try:
+            purchase_order_publisher(kind, payload)
+        except Exception:
+            logging.getLogger(__name__).warning("Gagal publish Purchase Order ke NATS", exc_info=True)
 
     def has_valid_api_key():
         supplied_key = request.headers.get("X-API-Key", "")
@@ -512,6 +522,7 @@ def create_integration_blueprint(
                 "total_pages": total_pages,
                 "total_rows": total_rows,
             }
+            publish_purchase_order("list", result)
             return jsonify(result)
         except ValueError as e:
             return jsonify({"message": str(e)}), 400
@@ -542,6 +553,7 @@ def create_integration_blueprint(
             columns = requested_columns or pembelian_columns_set
             if columns and "items" in result:
                 result["items"] = [{column: row.get(column) for column in columns} for row in result["items"]]
+            publish_purchase_order("detail", result)
             return jsonify(result)
         except ValueError as e:
             return jsonify({"message": str(e)}), 400

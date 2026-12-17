@@ -38,6 +38,7 @@ from auth import (
     update_user_salesman
 )
 from integration import create_integration_blueprint, register_integration_docs
+from purchase_order_publisher import create_purchase_order_publisher
 from flask_apispec import FlaskApiSpec
 from apispec import APISpec
 from apispec.ext.marshmallow import MarshmallowPlugin
@@ -129,6 +130,12 @@ load_env_file(Path(__file__).with_name(".env"))
 
 DRIVER_INTEGRATION_API_KEY = os.getenv("DRIVER_INTEGRATION_API_KEY", "").strip()
 NATS_DELIVERY_COST_ENABLED = os.getenv("NATS_DELIVERY_COST_ENABLED", "0").lower() in {"1", "true", "yes"}
+NATS_PURCHASE_ORDER_PUBLISH_ENABLED = os.getenv("NATS_PURCHASE_ORDER_PUBLISH_ENABLED", "0").lower() in {"1", "true", "yes"}
+PURCHASE_ORDER_NATS_PUBLISHER = create_purchase_order_publisher(
+    NATS_PURCHASE_ORDER_PUBLISH_ENABLED,
+    os.getenv("NATS_PURCHASE_ORDER_LIST_SUBJECT", "production.purchase-order.list"),
+    os.getenv("NATS_PURCHASE_ORDER_DETAIL_SUBJECT", "production.purchase-order.detail"),
+)
 
 DB_CONFIG = {
     "host": os.getenv("EASY_DB_HOST", "192.168.10.5"),
@@ -10018,6 +10025,7 @@ app.register_blueprint(create_integration_blueprint(
     get_pembelian_by_no=_get_pembelian_by_no,
     get_penjualan_so_item_oriented_header=_get_penjualan_so_item_oriented_header,
     get_penjualan_so_item_oriented_item=_get_penjualan_so_item_oriented_item,
+    purchase_order_publisher=PURCHASE_ORDER_NATS_PUBLISHER,
 ))
 register_integration_docs(docs)
 
