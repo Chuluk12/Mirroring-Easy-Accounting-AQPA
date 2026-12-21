@@ -7601,12 +7601,14 @@ def api_penerimaan_export():
         return jsonify({"data": [], "total_rows": 0, "error": str(e)})
 
 
-def _purchase_order_status(total_items, received_items):
-    if received_items <= 0:
-        return "Menunggu"
-    if received_items >= total_items:
+def _purchase_order_status(closed, proceed, received_qty):
+    if closed:
+        return "Ditutup"
+    if proceed:
         return "Diterima"
-    return "Diproses"
+    if received_qty:
+        return "Diproses"
+    return "Menunggu"
 
 
 def _get_pembelian_data(options=None):
@@ -7777,20 +7779,17 @@ def _get_pembelian_data(options=None):
             cur.execute(f"""
                 SELECT
                     det.POID,
-                    COUNT(*),
-                    SUM(CASE WHEN EXISTS (
-                        SELECT 1
-                        FROM APITMDET apdet_recv
-                        WHERE apdet_recv.POID = det.POID
-                          AND apdet_recv.POSEQ = det.SEQ
-                    ) THEN 1 ELSE 0 END)
-                FROM PODET det
-                WHERE det.POID IN ({placeholders})
+                    MAX(po.CLOSED),
+                    MAX(po.PROCEED),
+                    SUM(COALESCE(det.QTYRECV, 0))
+                FROM PO po
+                JOIN PODET det ON det.POID = po.POID
+                WHERE po.POID IN ({placeholders})
                 GROUP BY det.POID
             """, poid_chunk)
             for status_row in cur.fetchall():
                 purchase_status_map[int(status_row[0])] = _purchase_order_status(
-                    _safe_float(status_row[1]), _safe_float(status_row[2])
+                    status_row[1], status_row[2], status_row[3]
                 )
         sales_refs = {}
         payment_map = _get_purchase_payment_map(cur, [(row[31], row[0]) for row in rows]) if include_payment else {}

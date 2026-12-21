@@ -14,7 +14,7 @@ class PembelianIntegrationFieldsTests(unittest.TestCase):
         self.assertIn('"currency": str(row[32] or "").strip()', self.source)
         self.assertIn('"revision": str(row[33] or "").strip()', self.source)
 
-    def test_purchase_order_status_matches_purchase_ui_rules(self):
+    def test_purchase_order_status_matches_easy6_rule(self):
         module = ast.parse(self.source)
         status_function = next(
             (node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_purchase_order_status"),
@@ -25,9 +25,10 @@ class PembelianIntegrationFieldsTests(unittest.TestCase):
         exec(compile(ast.Module(body=[status_function], type_ignores=[]), "server.py", "exec"), namespace)
         status = namespace["_purchase_order_status"]
 
-        self.assertEqual(status(3, 0), "Menunggu")
-        self.assertEqual(status(3, 1), "Diproses")
-        self.assertEqual(status(3, 3), "Diterima")
+        self.assertEqual(status(closed=1, proceed=0, received_qty=0), "Ditutup")
+        self.assertEqual(status(closed=0, proceed=1, received_qty=0), "Diterima")
+        self.assertEqual(status(closed=0, proceed=0, received_qty=1), "Diproses")
+        self.assertEqual(status(closed=0, proceed=0, received_qty=0), "Menunggu")
 
     def test_purchase_status_is_available_to_integration_response(self):
         self.assertIn('"status_pembayaran", "status",', self.source)
