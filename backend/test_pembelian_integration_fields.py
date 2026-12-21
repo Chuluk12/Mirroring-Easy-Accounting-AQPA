@@ -1,4 +1,5 @@
 """Regression checks for PO integration fields without database access."""
+import ast
 from pathlib import Path
 import unittest
 
@@ -12,6 +13,24 @@ class PembelianIntegrationFieldsTests(unittest.TestCase):
         self.assertIn("LEFT JOIN CURRENCY currency ON currency.CURRENCYID = pd.CURRENCYID", self.source)
         self.assertIn('"currency": str(row[32] or "").strip()', self.source)
         self.assertIn('"revision": str(row[33] or "").strip()', self.source)
+
+    def test_purchase_order_status_matches_purchase_ui_rules(self):
+        module = ast.parse(self.source)
+        status_function = next(
+            (node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_purchase_order_status"),
+            None,
+        )
+        self.assertIsNotNone(status_function, "_purchase_order_status harus tersedia untuk payload integrasi")
+        namespace = {}
+        exec(compile(ast.Module(body=[status_function], type_ignores=[]), "server.py", "exec"), namespace)
+        status = namespace["_purchase_order_status"]
+
+        self.assertEqual(status(3, 0), "Menunggu")
+        self.assertEqual(status(3, 1), "Diproses")
+        self.assertEqual(status(3, 3), "Diterima")
+
+    def test_purchase_status_is_available_to_integration_response(self):
+        self.assertIn('"status_pembayaran", "status",', self.source)
 
 
 if __name__ == "__main__":

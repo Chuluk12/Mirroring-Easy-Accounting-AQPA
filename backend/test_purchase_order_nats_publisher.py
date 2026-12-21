@@ -65,6 +65,26 @@ class PurchaseOrderPublisherTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(published, [("list", response.get_json())])
 
+    def test_list_endpoint_publishes_purchase_status(self):
+        from integration import create_integration_blueprint
+
+        published = []
+        app = Flask(__name__)
+        app.register_blueprint(create_integration_blueprint(
+            lambda _filters: {"data": [], "total_rows": 0}, lambda _filters: {}, lambda _filters: {}, ["key"],
+            ["no_pembelian", "status"],
+            get_pembelian_data=lambda _filters: {
+                "data": [{"no_pembelian": "PO-1", "status": "Diproses"}], "total_rows": 1,
+            },
+            purchase_order_publisher=lambda kind, payload: published.append((kind, payload)),
+        ))
+
+        response = app.test_client().get("/api/integration/pembelian", headers={"X-API-Key": "key"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["data"][0]["status"], "Diproses")
+        self.assertEqual(published[0][1]["data"][0]["status"], "Diproses")
+
     def test_detail_endpoint_publishes_its_exact_response_payload(self):
         from integration import create_integration_blueprint
 

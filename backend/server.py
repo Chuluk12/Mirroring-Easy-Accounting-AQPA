@@ -202,7 +202,7 @@ MODULE_COLUMNS = {
         "deskripsi", "no_barang", "deskripsi_barang", "qty", "uom", "note_pesanan",
         "no_penerimaan_barang", "tgl_penerimaan_barang",
         "price", "disc_pct", "diskon", "ppn_kode", "ppn_rate", "ppn_amount", "pph", "add_cost", "dpp", "amount",
-        "nilai_po", "uang_muka", "sisa_po", "status_pembayaran",
+        "nilai_po", "uang_muka", "sisa_po", "status_pembayaran", "status",
         "no_faktur_pengajuan", "pengajuan_bayar", "dibayar_fat", "sisa_hutang_fat", "status_fat",
         "total_easy",
     ],
@@ -7601,6 +7601,14 @@ def api_penerimaan_export():
         return jsonify({"data": [], "total_rows": 0, "error": str(e)})
 
 
+def _purchase_order_status(total_items, received_items):
+    if received_items <= 0:
+        return "Menunggu"
+    if received_items >= total_items:
+        return "Diterima"
+    return "Diproses"
+
+
 def _get_pembelian_data(options=None):
     options = options or request.args
     no_po     = str(options.get("no_po", "") or "").strip()
@@ -7745,22 +7753,45 @@ def _get_pembelian_data(options=None):
                 po.TAX2AMOUNT,
                 po.FREIGHT,
                 tm.TERMNAME,
-                tm.NETDAYS,
-                po.POID,
-                currency.CURRENCYNAME,
-                det.ITEMRESERVED11
-            FROM PO po
+                  tm.NETDAYS,
+                  po.POID,
+                  currency.CURRENCYNAME,
+                  det.ITEMRESERVED11
+              FROM PO po
             LEFT JOIN PERSONDATA pd ON pd.ID = po.VENDORID
             LEFT JOIN CURRENCY currency ON currency.CURRENCYID = pd.CURRENCYID
             LEFT JOIN USERS u ON u.USERID = po.USERID
             LEFT JOIN PODET det     ON det.POID = po.POID
-            LEFT JOIN REQUISITION rq ON rq.REQID = det.REQID
-            LEFT JOIN REQUISITIONDET rd ON rd.REQID = det.REQID AND rd.SEQ = det.REQSEQ
-            LEFT JOIN TERMOPMT tm ON tm.TERMID = po.TERMID
-            WHERE {where_sql}
+              LEFT JOIN REQUISITION rq ON rq.REQID = det.REQID
+              LEFT JOIN REQUISITIONDET rd ON rd.REQID = det.REQID AND rd.SEQ = det.REQSEQ
+              LEFT JOIN TERMOPMT tm ON tm.TERMID = po.TERMID
+              WHERE {where_sql}
             ORDER BY po.PODATE DESC, po.PONO, det.SEQ
-        """, [limit, offset] + params_where)
+          """, [limit, offset] + params_where)
         rows = cur.fetchall()
+        purchase_status_map = {}
+        poids = sorted({int(row[31] or 0) for row in rows if row[31]})
+        for chunk_start in range(0, len(poids), 200):
+            poid_chunk = poids[chunk_start:chunk_start + 200]
+            placeholders = ", ".join("?" for _ in poid_chunk)
+            cur.execute(f"""
+                SELECT
+                    det.POID,
+                    COUNT(*),
+                    SUM(CASE WHEN EXISTS (
+                        SELECT 1
+                        FROM APITMDET apdet_recv
+                        WHERE apdet_recv.POID = det.POID
+                          AND apdet_recv.POSEQ = det.SEQ
+                    ) THEN 1 ELSE 0 END)
+                FROM PODET det
+                WHERE det.POID IN ({placeholders})
+                GROUP BY det.POID
+            """, poid_chunk)
+            for status_row in cur.fetchall():
+                purchase_status_map[int(status_row[0])] = _purchase_order_status(
+                    _safe_float(status_row[1]), _safe_float(status_row[2])
+                )
         sales_refs = {}
         payment_map = _get_purchase_payment_map(cur, [(row[31], row[0]) for row in rows]) if include_payment else {}
 
@@ -7797,8 +7828,9 @@ def _get_pembelian_data(options=None):
                 "no_pembelian": str(row[0] or "").strip(), "tgl_pembelian": str(row[1]) if row[1] else "",
                 "tgl_ekspetasi": str(row[2]) if row[2] else "",
                 "top": str(row[29] or "").strip() if len(row) > 29 and row[29] else (f"{int(row[30])} Hari" if len(row) > 30 and row[30] is not None else ""),
-                "currency": str(row[32] or "").strip(),
-                "revision": str(row[33] or "").strip(),
+                  "currency": str(row[32] or "").strip(),
+                  "revision": str(row[33] or "").strip(),
+                  "status": purchase_status_map.get(poid, "Menunggu"),
                 "no_permintaan": str(row[16] or "").strip(), "tgl_permintaan": str(row[17]) if row[17] else "",
                 "tgl_target_permintaan": str(row[18]) if row[18] else "",
                 "so_no": str(row[19] or "").strip(),
