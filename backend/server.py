@@ -31,6 +31,7 @@ from auth import (
     get_purchase_request_remarks, save_purchase_request_remark,
     get_sales_delivery_remarks, save_sales_delivery_remark,
     get_delivery_time_tracking, save_delivery_time_tracking,
+    get_customer_invoice_flow, save_customer_invoice_flow,
     get_sales_order_holds, save_sales_order_hold
     , get_fee_submissions, save_fee_submission, review_fee_submission, execute_fee_submission, delete_fee_submission,
     save_fee_submission_recipients,
@@ -137,6 +138,15 @@ PURCHASE_ORDER_NATS_PUBLISHER = create_purchase_order_publisher(
     os.getenv("NATS_PURCHASE_ORDER_DETAIL_SUBJECT", "production.purchase-order.detail"),
 )
 
+# DB_CONFIG = {
+#     "host": os.getenv("EASY_DB_HOST", "192.168.10.5"),
+#     "port": int(os.getenv("EASY_DB_PORT", "3999")),
+#     "database": os.getenv("EASY_DB_PATH", "E:/EASY/AQPA.EASY6"),
+#     "user": os.getenv("EASY_DB_USER", "SYSDBA"),
+#     "password": os.getenv("EASY_DB_PASSWORD", "NewPassword123"),
+#     "charset": os.getenv("EASY_DB_CHARSET", "UTF8")
+# }
+
 DB_CONFIG = {
     "host": os.getenv("EASY_DB_HOST", "192.168.10.5"),
     "port": int(os.getenv("EASY_DB_PORT", "3999")),
@@ -146,13 +156,23 @@ DB_CONFIG = {
     "charset": os.getenv("EASY_DB_CHARSET", "UTF8")
 }
 
-# DB_CONFIG = {
-#     "host": os.getenv("EASY_DB_HOST", "127.0.0.1"),
-#     "port": int(os.getenv("EASY_DB_PORT", "3999")),
-#     "database": os.getenv("EASY_DB_PATH", "D:/EASY/AQPA.EASY6"),
-#     "user": os.getenv("EASY_DB_USER", "SYSDBA"),
-#     "password": os.getenv("EASY_DB_PASSWORD", "NewPassword123")
-# }
+# Flow Customer uses the shared production database supplied for this report.
+# Keep the setting isolated so other modules retain their existing DB_CONFIG.
+FLOW_CUSTOMER_DB_CONFIG = {
+    "host": os.getenv("EASY_FLOW_CUSTOMER_DB_HOST", "192.168.10.5"),
+    "port": int(os.getenv("EASY_FLOW_CUSTOMER_DB_PORT", "3999")),
+    "database": os.getenv("EASY_FLOW_CUSTOMER_DB_PATH", "E:/EASY/AQPA.EASY6"),
+    "user": os.getenv("EASY_FLOW_CUSTOMER_DB_USER", DB_CONFIG["user"]),
+    "password": os.getenv("EASY_FLOW_CUSTOMER_DB_PASSWORD", DB_CONFIG["password"]),
+}
+
+CUTOFF_DB_CONFIG = {
+    "host": os.getenv("EASY_CUTOFF_DB_HOST", "127.0.0.1"),
+    "port": int(os.getenv("EASY_CUTOFF_DB_PORT", os.getenv("EASY_DB_PORT", "3999"))),
+    "database": os.getenv("EASY_CUTOFF_DB_PATH", "D:/EASY/AQPA--.EASY6"),
+    "user": os.getenv("EASY_CUTOFF_DB_USER", DB_CONFIG["user"]),
+    "password": os.getenv("EASY_CUTOFF_DB_PASSWORD", DB_CONFIG["password"]),
+}
 
 
 BACKEND_PORT = int(os.getenv("EASY_BACKEND_PORT", "5000"))
@@ -7417,6 +7437,705 @@ def api_spm_export():
         print(f"Error api_spm_export: {e}")
         return jsonify({"data": [], "total_rows": 0, "error": str(e)})
     
+    # ─── DATA CUTOFF PEMBELIAN ───────────────────────────────────────────────────
+
+@app.route("/api/cutoff/pembelian")
+@jwt_required()
+def api_cutoff_pembelian():
+    can_purchase = any(check_permission(module) for module in ("pembelian", "permintaan", "penerimaan", "fpb"))
+    can_sales = any(check_permission(module) for module in ("penjualan_so", "penjualan_do"))
+    can_stock = check_permission("stock")
+    if not (can_purchase or can_sales or can_stock):
+        return jsonify({"message": "Akses ditolak"}), 403
+
+    date_from = str(request.args.get("date_from", "") or "").strip()
+    date_to = str(request.args.get("date_to", "2026-11-30") or "2026-11-30").strip()
+    date_to = min(date_to, "2026-11-30")
+    search = str(request.args.get("search", "") or "").strip()
+
+    def date_conditions(field):
+        conditions = [f"{field} <= ?"]
+        params = [date_to]
+        if date_from:
+            conditions.insert(0, f"{field} >= ?")
+            params.insert(0, date_from)
+        return conditions, params
+
+    def append_search(conditions, params, fields):
+        if not search:
+            return
+        conditions.append("(" + " OR ".join(
+            f"LOWER(COALESCE(CAST({field} AS VARCHAR(255)), '')) CONTAINING LOWER(?)"
+            for field in fields
+        ) + ")")
+        params.extend([search] * len(fields))
+
+    try:
+        con = fdb.connect(**CUTOFF_DB_CONFIG)
+        cur = con.cursor()
+        pending_receipt_conditions, pending_receipt_params = date_conditions("ai.INVOICEDATE")
+        pending_receipt_conditions += [
+            "COALESCE(ai.POSTED, 0) = 0",
+            "COALESCE(ai.SHIPPED, 0) = 0",
+            "det.ITEMNO IS NOT NULL",
+        ]
+
+        receipt_conditions, receipt_params = date_conditions("ai.INVOICEDATE")
+        receipt_conditions += [
+            "COALESCE(ai.POSTED, 0) = 0",
+            "COALESCE(ai.SHIPPED, 0) = 0",
+            "det.ITEMNO IS NOT NULL",
+        ]
+        append_search(receipt_conditions, receipt_params, [
+            "ai.INVOICENO", "ai.NOFORM", "pd.PERSONNO", "pd.NAME", "det.ITEMNO",
+            "det.ITEMOVDESC", "po.PONO", "rq.REQNO",
+        ])
+        cur.execute(f"""
+            SELECT
+                ai.APINVOICEID,
+                ai.INVOICENO,
+                ai.INVOICEDATE,
+                ai.NOFORM,
+                pd.PERSONNO,
+                pd.NAME,
+                ai.DESCRIPTION,
+                det.ITEMNO,
+                COALESCE(NULLIF(TRIM(det.ITEMOVDESC), ''), i.ITEMDESCRIPTION),
+                det.QUANTITY,
+                det.ITEMUNIT,
+                COALESCE(po.PONO, ai.PURCHASEORDERNO),
+                rq.REQNO,
+                dep.DEPTNAME,
+                COALESCE(pr.PROJECTNO, CAST(det.PROJECTID AS VARCHAR(32))),
+                wh.NAME,
+                po.EXPECTED,
+                ai.SHIPVIA,
+                tm.TERMNAME,
+                ai.RATE,
+                COALESCE(ai.POSTED, 0),
+                COALESCE(ai.SHIPPED, 0)
+            FROM APINV ai
+            JOIN APITMDET det ON det.APINVOICEID = ai.APINVOICEID
+            LEFT JOIN PERSONDATA pd ON pd.ID = ai.VENDORID
+            LEFT JOIN ITEM i ON i.ITEMNO = det.ITEMNO
+            LEFT JOIN PO po ON po.POID = det.POID
+            LEFT JOIN PODET podet ON podet.POID = det.POID AND podet.SEQ = det.POSEQ
+            LEFT JOIN REQUISITION rq ON rq.REQID = podet.REQID
+            LEFT JOIN DEPARTMENT dep ON dep.DEPTID = det.DEPTID
+            LEFT JOIN PROJECT pr ON pr.PROJECTID = det.PROJECTID
+            LEFT JOIN WAREHS wh ON wh.WAREHOUSEID = det.WAREHOUSEID
+            LEFT JOIN TERMOPMT tm ON tm.TERMID = po.TERMID
+            WHERE {' AND '.join(receipt_conditions)}
+            ORDER BY ai.INVOICEDATE DESC, ai.INVOICENO, det.SEQ
+        """, receipt_params)
+        receipt_rows = [{
+            "no_penerimaan": str(r[1] or "").strip(),
+            "tgl_penerimaan": str(r[2]) if r[2] else "",
+            "no_formulir": str(r[3] or "").strip(),
+            "no_pemasok": str(r[4] or "").strip(),
+            "pemasok": str(r[5] or "").strip(),
+            "deskripsi_transaksi": str(r[6] or "").strip(),
+            "no_barang": str(r[7] or "").strip(),
+            "deskripsi_barang": str(r[8] or "").strip(),
+            "qty": float(r[9] or 0),
+            "uom": str(r[10] or "").strip(),
+            "no_po": str(r[11] or "").strip(),
+            "no_permintaan": str(r[12] or "").strip(),
+            "departemen": str(r[13] or "").strip(),
+            "proyek": str(r[14] or "").strip(),
+            "gudang": str(r[15] or "").strip(),
+            "target_received": str(r[16]) if r[16] else "",
+            "kirim_melalui": str(r[17] or "").strip(),
+            "syarat": str(r[18] or "").strip(),
+            "nilai_tukar": float(r[19] or 0),
+            "status": "Menunggu",
+        } for r in cur.fetchall()]
+
+        pending_po_subquery = f"""
+            SELECT DISTINCT pending_det.POID
+            FROM APINV pending_ai
+            JOIN APITMDET pending_det ON pending_det.APINVOICEID = pending_ai.APINVOICEID
+            WHERE {' AND '.join([
+                clause.replace('ai.', 'pending_ai.').replace('det.', 'pending_det.')
+                for clause in pending_receipt_conditions
+            ])}
+              AND pending_det.POID IS NOT NULL
+        """
+        po_conditions, po_params = date_conditions("po.PODATE")
+        po_conditions.append(f"po.POID IN ({pending_po_subquery})")
+        po_params.extend(pending_receipt_params)
+        append_search(po_conditions, po_params, [
+            "po.PONO", "pd.PERSONNO", "pd.NAME", "det.ITEMNO", "det.ITEMOVDESC",
+            "rq.REQNO", "det.ITEMRESERVED9", "po.DESCRIPTION",
+        ])
+        cur.execute(f"""
+            SELECT
+                po.POID,
+                po.PONO,
+                po.PODATE,
+                pd.PERSONNO,
+                pd.NAME,
+                det.SEQ,
+                det.ITEMNO,
+                COALESCE(NULLIF(TRIM(det.ITEMOVDESC), ''), i.ITEMDESCRIPTION),
+                i.RESERVED1, i.RESERVED2, i.RESERVED3, i.RESERVED4, i.RESERVED5,
+                det.QUANTITY,
+                det.ITEMUNIT,
+                det.UNITPRICE,
+                COALESCE(CAST(NULLIF(TRIM(CAST(det.ITEMDISCPC AS VARCHAR(32))), '') AS DOUBLE PRECISION), 0),
+                po.TAX1AMOUNT,
+                po.TAX2AMOUNT,
+                po.FREIGHT,
+                po.POAMOUNT,
+                rq.REQNO,
+                det.ITEMRESERVED9,
+                det.ITEMRESERVED6,
+                dep.DEPTNAME,
+                COALESCE(pr.PROJECTNO, CAST(det.PROJECTID AS VARCHAR(32))),
+                po.EXPECTED,
+                tm.TERMNAME,
+                po.SHIPVIA,
+                po.DESCRIPTION,
+                COALESCE(po.CLOSED, 0),
+                COALESCE(po.PROCEED, 0),
+                (SELECT LIST(DISTINCT pending_ai2.INVOICENO, ', ')
+                 FROM APINV pending_ai2
+                 JOIN APITMDET pending_det2 ON pending_det2.APINVOICEID = pending_ai2.APINVOICEID
+                 WHERE pending_det2.POID = det.POID
+                   AND pending_det2.POSEQ = det.SEQ
+                   AND pending_ai2.INVOICEDATE <= CAST(? AS DATE)
+                   AND COALESCE(pending_ai2.POSTED, 0) = 0
+                   AND COALESCE(pending_ai2.SHIPPED, 0) = 0)
+            FROM PO po
+            JOIN PODET det ON det.POID = po.POID
+            LEFT JOIN PERSONDATA pd ON pd.ID = po.VENDORID
+            LEFT JOIN ITEM i ON i.ITEMNO = det.ITEMNO
+            LEFT JOIN REQUISITION rq ON rq.REQID = det.REQID
+            LEFT JOIN DEPARTMENT dep ON dep.DEPTID = det.DEPTID
+            LEFT JOIN PROJECT pr ON pr.PROJECTID = det.PROJECTID
+            LEFT JOIN TERMOPMT tm ON tm.TERMID = po.TERMID
+            WHERE {' AND '.join(po_conditions)}
+            ORDER BY po.PODATE DESC, po.PONO, det.SEQ
+        """, [date_to] + po_params)
+        po_raw_rows = cur.fetchall()
+        po_totals = {}
+        for r in po_raw_rows:
+            poid = int(r[0] or 0)
+            totals = po_totals.setdefault(poid, {"net": 0.0, "tax1": float(r[17] or 0), "tax2": float(r[18] or 0), "freight": float(r[19] or 0)})
+            gross = float(r[13] or 0) * float(r[15] or 0)
+            totals["net"] += max(gross - gross * float(r[16] or 0) / 100, 0)
+        po_rows = []
+        for r in po_raw_rows:
+            poid = int(r[0] or 0)
+            gross = float(r[13] or 0) * float(r[15] or 0)
+            discount = gross * float(r[16] or 0) / 100
+            net = max(gross - discount, 0)
+            totals = po_totals[poid]
+            weight = net / totals["net"] if totals["net"] else 0
+            po_rows.append({
+                "no_po": str(r[1] or "").strip(), "tgl_po": str(r[2]) if r[2] else "",
+                "no_pemasok": str(r[3] or "").strip(), "pemasok": str(r[4] or "").strip(),
+                "no_barang": str(r[6] or "").strip(), "deskripsi_barang": str(r[7] or "").strip(),
+                "desc1": str(r[8] or "").strip(), "desc2": str(r[9] or "").strip(),
+                "desc3": str(r[10] or "").strip(), "desc4": str(r[11] or "").strip(), "desc5": str(r[12] or "").strip(),
+                "qty": float(r[13] or 0), "uom": str(r[14] or "").strip(), "price": float(r[15] or 0),
+                "jumlah_disc": discount, "jumlah_pajak1": totals["tax1"] * weight,
+                "jumlah_pajak2": totals["tax2"] * weight, "add_cost": totals["freight"] * weight,
+                "jumlah_grand_total": net + (totals["tax1"] + totals["tax2"] + totals["freight"]) * weight,
+                "pr_no": str(r[21] or "").strip(), "po_no_ai_pp": str(r[22] or "").strip(),
+                "purchaser": str(r[23] or "").strip(), "departemen": str(r[24] or "").strip(),
+                "proyek": str(r[25] or "").strip(), "delivery_time": str(r[26]) if r[26] else "",
+                "payment_term": str(r[27] or "").strip(), "delivery_term": str(r[28] or "").strip(),
+                "deskripsi_transaksi": str(r[29] or "").strip(),
+                "status": "Ditutup" if int(r[30] or 0) else ("Diproses" if int(r[31] or 0) else "Menunggu"),
+                "penerimaan_menunggu": str(r[32] or "").strip(),
+            })
+
+        pending_pr_subquery = f"""
+            SELECT DISTINCT pending_po.REQID
+            FROM APINV pending_ai
+            JOIN APITMDET pending_apdet ON pending_apdet.APINVOICEID = pending_ai.APINVOICEID
+            JOIN PODET pending_po ON pending_po.POID = pending_apdet.POID AND pending_po.SEQ = pending_apdet.POSEQ
+            WHERE {' AND '.join([
+                clause.replace('ai.', 'pending_ai.').replace('det.', 'pending_apdet.')
+                for clause in pending_receipt_conditions
+            ])}
+              AND pending_po.REQID IS NOT NULL
+        """
+        pr_conditions, pr_params = date_conditions("rq.REQDATE")
+        pr_conditions.append(f"rq.REQID IN ({pending_pr_subquery})")
+        pr_params.extend(pending_receipt_params)
+        append_search(pr_conditions, pr_params, [
+            "rq.REQNO", "rd.ITEMNO", "rd.ITEMOVDESC", "rd.ITEMRESERVED9", "rd.ITEMRESERVED10", "rq.DESCRIPTION",
+        ])
+        cur.execute(f"""
+            SELECT
+                rq.REQID,
+                rq.REQNO,
+                rq.REQDATE,
+                rd.SEQ,
+                rd.ITEMNO,
+                COALESCE(NULLIF(TRIM(rd.ITEMOVDESC), ''), i.ITEMDESCRIPTION),
+                i.RESERVED1, i.RESERVED2, i.RESERVED3, i.RESERVED4,
+                rd.QUANTITY,
+                rd.ITEMUNIT,
+                rd.REQDATE,
+                rd.ITEMRESERVED9,
+                rd.ITEMRESERVED10,
+                dep.DEPTNAME,
+                COALESCE(pr.PROJECTNO, CAST(rd.PROJECTID AS VARCHAR(32))),
+                rq.DESCRIPTION,
+                COALESCE(rq.ISCLOSED, 0),
+                COALESCE(rq.RECEIVED, 0),
+                COALESCE(rq.PROCEED, 0),
+                (SELECT LIST(DISTINCT po2.PONO, ', ')
+                 FROM PODET pd2 JOIN PO po2 ON po2.POID = pd2.POID
+                 WHERE pd2.REQID = rq.REQID),
+                (SELECT LIST(DISTINCT pending_ai2.INVOICENO, ', ')
+                 FROM PODET pd2
+                 JOIN APITMDET pending_det2 ON pending_det2.POID = pd2.POID AND pending_det2.POSEQ = pd2.SEQ
+                 JOIN APINV pending_ai2 ON pending_ai2.APINVOICEID = pending_det2.APINVOICEID
+                 WHERE pd2.REQID = rq.REQID
+                   AND pending_ai2.INVOICEDATE <= CAST(? AS DATE)
+                   AND COALESCE(pending_ai2.POSTED, 0) = 0
+                   AND COALESCE(pending_ai2.SHIPPED, 0) = 0)
+            FROM REQUISITION rq
+            JOIN REQUISITIONDET rd ON rd.REQID = rq.REQID
+            LEFT JOIN ITEM i ON i.ITEMNO = rd.ITEMNO
+            LEFT JOIN DEPARTMENT dep ON dep.DEPTID = rd.DEPTID
+            LEFT JOIN PROJECT pr ON pr.PROJECTID = rd.PROJECTID
+            WHERE {' AND '.join(pr_conditions)}
+            ORDER BY rq.REQDATE DESC, rq.REQNO, rd.SEQ
+        """, [date_to] + pr_params)
+        pr_rows = [{
+            "no_permintaan": str(r[1] or "").strip(), "tgl_permintaan": str(r[2]) if r[2] else "",
+            "no_barang": str(r[4] or "").strip(), "deskripsi_barang": str(r[5] or "").strip(),
+            "desc1": str(r[6] or "").strip(), "desc2": str(r[7] or "").strip(),
+            "desc3": str(r[8] or "").strip(), "desc4": str(r[9] or "").strip(),
+            "qty": float(r[10] or 0), "uom": str(r[11] or "").strip(),
+            "target_receive": str(r[12]) if r[12] else "", "so_no": str(r[13] or "").strip(),
+            "reference": str(r[14] or "").strip(), "departemen": str(r[15] or "").strip(),
+            "proyek": str(r[16] or "").strip(), "deskripsi_transaksi": str(r[17] or "").strip(),
+            "status": "Ditutup" if int(r[18] or 0) else (
+                "Diterima" if int(r[19] or 0) else ("Diproses" if int(r[20] or 0) else "Menunggu")
+            ),
+            "no_po_terkait": str(r[21] or "").strip(), "penerimaan_menunggu": str(r[22] or "").strip(),
+        } for r in cur.fetchall()]
+
+        # Sales cutoff data: open SO lines and lines connected to an unposted,
+        # unshipped delivery document. Documents dated in December are excluded.
+        so_line_closed_expr = _so_line_closed_expr(cur)
+        so_conditions = [
+            "det.ITEMNO IS NOT NULL",
+            "so.SODATE <= ?",
+            f"(({so_line_closed_expr} = 0 AND COALESCE(det.QTYSHIPPED, 0) <= 0) OR EXISTS ("
+            "SELECT 1 FROM ARINV ar_wait JOIN ARINVDET ard_wait ON ard_wait.ARINVOICEID = ar_wait.ARINVOICEID "
+            "WHERE ard_wait.SOID = so.SOID AND ard_wait.SOSEQ = det.SEQ AND ard_wait.ITEMNO = det.ITEMNO "
+            "AND ar_wait.DELIVERYORDER IS NOT NULL AND TRIM(CAST(ar_wait.DELIVERYORDER AS VARCHAR(32))) <> '' "
+            "AND COALESCE(ar_wait.POSTED, 0) = 0 AND COALESCE(ar_wait.SHIPPED, 0) = 0 AND ar_wait.INVOICEDATE <= ?))",
+        ]
+        so_params = [date_to, date_to]
+        if date_from:
+            so_conditions.append("so.SODATE >= ?")
+            so_params.append(date_from)
+        append_search(so_conditions, so_params, [
+            "so.SONO", "so.PONO", "pd.PERSONNO", "pd.NAME", "det.ITEMNO",
+            "det.ITEMOVDESC", "so.DESCRIPTION", "sm.FIRSTNAME", "sm.LASTNAME",
+        ])
+        cur.execute(f"""
+            SELECT
+                so.SOID, det.SEQ, so.SONO, so.SODATE, so.ESTSHIPDATE,
+                pd.PERSONNO, pd.NAME, so.PONO, det.ITEMNO,
+                COALESCE(NULLIF(TRIM(det.ITEMOVDESC), ''), i.ITEMDESCRIPTION),
+                i.RESERVED1, i.RESERVED2, i.RESERVED3, i.RESERVED4, i.RESERVED5, i.RESERVED6,
+                det.QUANTITY, det.QTYSHIPPED, det.ITEMUNIT, det.UNITPRICE, det.DISCPC,
+                so.TAX1RATE, so.DESCRIPTION,
+                COALESCE(sm.FIRSTNAME || ' ' || sm.LASTNAME, ''),
+                dep.DEPTNAME, COALESCE(pr.PROJECTNO, CAST(det.PROJECTID AS VARCHAR(32))),
+                so.SHIPVIA, tm.TERMNAME, {so_line_closed_expr},
+                (SELECT LIST(DISTINCT wait_doc.INVOICENO, ', ')
+                 FROM ARINV wait_doc JOIN ARINVDET wait_det ON wait_det.ARINVOICEID = wait_doc.ARINVOICEID
+                 WHERE wait_det.SOID = so.SOID AND wait_det.SOSEQ = det.SEQ AND wait_det.ITEMNO = det.ITEMNO
+                   AND wait_doc.DELIVERYORDER IS NOT NULL
+                   AND TRIM(CAST(wait_doc.DELIVERYORDER AS VARCHAR(32))) <> ''
+                   AND COALESCE(wait_doc.POSTED, 0) = 0 AND COALESCE(wait_doc.SHIPPED, 0) = 0
+                   AND wait_doc.INVOICEDATE <= CAST(? AS DATE))
+            FROM SO so
+            JOIN SODET det ON det.SOID = so.SOID
+            LEFT JOIN PERSONDATA pd ON pd.ID = so.CUSTOMERID
+            LEFT JOIN ITEM i ON i.ITEMNO = det.ITEMNO
+            LEFT JOIN SALESMAN sm ON sm.SALESMANID = so.SALESMANID
+            LEFT JOIN DEPARTMENT dep ON dep.DEPTID = det.DEPTID
+            LEFT JOIN PROJECT pr ON pr.PROJECTID = det.PROJECTID
+            LEFT JOIN TERMOPMT tm ON tm.TERMID = so.TERMS
+            WHERE {' AND '.join(so_conditions)}
+            ORDER BY so.SODATE DESC, so.SONO, det.SEQ
+        """, [date_to] + so_params)
+        sales_order_rows = []
+        for r in cur.fetchall():
+            qty = float(r[16] or 0)
+            shipped = float(r[17] or 0)
+            line_closed = int(r[28] or 0)
+            pending_do = str(r[29] or '').strip()
+            status = 'Pengiriman Menunggu' if pending_do else ('Ditutup' if line_closed else ('Diproses' if shipped > 0 else 'Menunggu'))
+            sales_order_rows.append({
+                'no_so': str(r[2] or '').strip(), 'tgl_so': str(r[3]) if r[3] else '',
+                'no_pelanggan': str(r[5] or '').strip(), 'nama_pelanggan': str(r[6] or '').strip(),
+                'no_po_customer': str(r[7] or '').strip(), 'no_barang': str(r[8] or '').strip(),
+                'deskripsi_barang': str(r[9] or '').strip(),
+                **{f'desc{i}': str(r[9 + i] or '').strip() for i in range(1, 7)},
+                'qty': qty, 'uom': str(r[18] or '').strip(), 'unit_price': float(r[19] or 0),
+                'disc_pct': float(r[20] or 0), 'ppn_amount': qty * float(r[19] or 0) * float(r[21] or 0) / 100,
+                'amount': qty * float(r[19] or 0) * (1 - float(r[20] or 0) / 100),
+                'purchasing': '', 'departemen': str(r[24] or '').strip(), 'proyek': str(r[25] or '').strip(),
+                'tgl_kirim': str(r[4]) if r[4] else '', 'syarat_pembayaran': str(r[27] or '').strip(),
+                'kirim_melalui': str(r[26] or '').strip(), 'penjual': str(r[23] or '').strip(),
+                'deskripsi_transaksi': str(r[22] or '').strip(), 'no_pengiriman_menunggu': pending_do,
+                'status': status,
+            })
+
+        delivery_conditions = [
+            "ar.DELIVERYORDER IS NOT NULL",
+            "TRIM(CAST(ar.DELIVERYORDER AS VARCHAR(32))) <> ''",
+            "COALESCE(ar.POSTED, 0) = 0", "COALESCE(ar.SHIPPED, 0) = 0",
+            "ard.ITEMNO IS NOT NULL", "ar.INVOICEDATE <= ?",
+        ]
+        delivery_params = [date_to]
+        if date_from:
+            delivery_conditions.append("ar.INVOICEDATE >= ?")
+            delivery_params.append(date_from)
+        append_search(delivery_conditions, delivery_params, [
+            "ar.INVOICENO", "ar.PURCHASEORDERNO", "pd.PERSONNO", "pd.NAME",
+            "ard.ITEMNO", "ard.ITEMOVDESC", "so.SONO", "ar.DESCRIPTION",
+        ])
+        cur.execute(f"""
+            SELECT ar.INVOICENO, ar.INVOICEDATE, ar.PURCHASEORDERNO,
+                   pd.PERSONNO, pd.NAME, ard.ITEMNO,
+                   COALESCE(NULLIF(TRIM(ard.ITEMOVDESC), ''), i.ITEMDESCRIPTION),
+                   i.RESERVED1, i.RESERVED2, i.RESERVED3, i.RESERVED4, i.RESERVED5,
+                   ard.QUANTITY, ard.ITEMUNIT, so.SODATE, so.SONO,
+                   dep.DEPTNAME, COALESCE(pr.PROJECTNO, CAST(ard.PROJECTID AS VARCHAR(32))),
+                   wh.NAME, ar.DESCRIPTION
+            FROM ARINV ar
+            JOIN ARINVDET ard ON ard.ARINVOICEID = ar.ARINVOICEID
+            LEFT JOIN PERSONDATA pd ON pd.ID = ar.CUSTOMERID
+            LEFT JOIN ITEM i ON i.ITEMNO = ard.ITEMNO
+            LEFT JOIN SO so ON so.SOID = ard.SOID
+            LEFT JOIN DEPARTMENT dep ON dep.DEPTID = ard.DEPTID
+            LEFT JOIN PROJECT pr ON pr.PROJECTID = ard.PROJECTID
+            LEFT JOIN WAREHS wh ON wh.WAREHOUSEID = ard.WAREHOUSEID
+            WHERE {' AND '.join(delivery_conditions)}
+            ORDER BY ar.INVOICEDATE DESC, ar.INVOICENO, ard.SEQ
+        """, delivery_params)
+        delivery_rows = [{
+            'no_pengiriman': str(r[0] or '').strip(), 'tgl_pengiriman': str(r[1]) if r[1] else '',
+            'no_po_customer': str(r[2] or '').strip(), 'no_pelanggan': str(r[3] or '').strip(),
+            'nama_pelanggan': str(r[4] or '').strip(), 'no_barang': str(r[5] or '').strip(),
+            'deskripsi_barang': str(r[6] or '').strip(),
+            **{f'desc{i}': str(r[6 + i] or '').strip() for i in range(1, 6)},
+            'qty': float(r[12] or 0), 'uom': str(r[13] or '').strip(),
+            'tgl_po': str(r[14]) if r[14] else '', 'no_so': str(r[15] or '').strip(),
+            'departemen': str(r[16] or '').strip(), 'proyek': str(r[17] or '').strip(),
+            'gudang': str(r[18] or '').strip(), 'deskripsi_transaksi': str(r[19] or '').strip(),
+            'status': 'Menunggu',
+        } for r in cur.fetchall()]
+
+        unpaid_invoice_conditions = [
+            "ai.BILL = 1",
+            "(ai.ISDP IS NULL OR ai.ISDP = 0)",
+            "COALESCE(ai.OWING, 0) > 0",
+            "ai.INVOICEDATE <= ?",
+        ]
+        unpaid_invoice_params = [date_to]
+        if date_from:
+            unpaid_invoice_conditions.append("ai.INVOICEDATE >= ?")
+            unpaid_invoice_params.append(date_from)
+        append_search(unpaid_invoice_conditions, unpaid_invoice_params, [
+            "ai.INVOICENO", "pd.PERSONNO", "pd.NAME", "ai.PURCHASEORDERNO", "ai.DESCRIPTION",
+        ])
+        cur.execute(f"""
+            SELECT
+                ai.INVOICENO, ai.INVOICEDATE, pd.PERSONNO, pd.NAME,
+                ai.PURCHASEORDERNO, ai.INVOICEAMOUNT, ai.DPUSED,
+                ai.PAIDAMOUNT, ai.OWING, COALESCE(tm.NETDAYS, 30),
+                ai.DESCRIPTION, ai.NOFORM
+            FROM APINV ai
+            LEFT JOIN PERSONDATA pd ON pd.ID = ai.VENDORID
+            LEFT JOIN TERMOPMT tm ON tm.TERMID = ai.TERMSID
+            WHERE {' AND '.join(unpaid_invoice_conditions)}
+            ORDER BY ai.INVOICEDATE, ai.INVOICENO
+        """, unpaid_invoice_params)
+        cutoff_date = datetime.strptime(date_to, "%Y-%m-%d").date()
+        unpaid_invoice_rows = []
+        for r in cur.fetchall():
+            invoice_date = r[1]
+            invoice_date_text = str(invoice_date)[:10] if invoice_date else ""
+            due_date_text = ""
+            overdue = False
+            if invoice_date_text:
+                due_date = datetime.strptime(invoice_date_text, "%Y-%m-%d").date() + timedelta(days=int(r[9] or 30))
+                due_date_text = due_date.isoformat()
+                overdue = due_date < cutoff_date
+            unpaid_invoice_rows.append({
+                "no_faktur": str(r[0] or "").strip(),
+                "tgl_faktur": invoice_date_text,
+                "no_pemasok": str(r[2] or "").strip(),
+                "nama_pemasok": str(r[3] or "").strip(),
+                "no_po": str(r[4] or "").strip(),
+                "nilai_faktur": float(r[5] or 0),
+                "uang_muka": float(r[6] or 0),
+                "nilai_terbayar": float(r[7] or 0),
+                "terhutang": float(r[8] or 0),
+                "jatuh_tempo": due_date_text,
+                "status": "Jatuh Tempo" if overdue else "Belum Lunas",
+                "overdue": overdue,
+                "deskripsi": str(r[10] or "").strip(),
+                "no_faktur_dp": str(r[11] or "").strip(),
+            })
+
+        receivable_conditions, receivable_params = _inv_where(search, date_from, date_to, True)
+        cur.execute(f"""
+            SELECT
+                ar.INVOICENO, ar.INVOICEDATE, ar.PURCHASEORDERNO,
+                ar.INVOICEAMOUNT, ar.PAIDAMOUNT, COALESCE(ar.DPUSED, 0),
+                ar.OWING, ar.DESCRIPTION, pd.PERSONNO, pd.NAME,
+                COALESCE(tm.NETDAYS, 0),
+                (SELECT FIRST 1 do1.INVOICENO
+                 FROM ARINV do1
+                 WHERE do1.CUSTOMERID = ar.CUSTOMERID
+                   AND do1.PURCHASEORDERNO = ar.PURCHASEORDERNO
+                   AND do1.DELIVERYORDER = 1
+                   AND do1.INVOICETYPE = 1
+                 ORDER BY do1.INVOICEDATE DESC),
+                (SELECT FIRST 1 so1.SONO
+                 FROM ARINV do2
+                 JOIN ARINVDET det2 ON det2.ARINVOICEID = do2.ARINVOICEID
+                 JOIN SO so1 ON so1.SOID = det2.SOID
+                 WHERE do2.CUSTOMERID = ar.CUSTOMERID
+                   AND do2.PURCHASEORDERNO = ar.PURCHASEORDERNO
+                   AND do2.DELIVERYORDER = 1
+                   AND do2.INVOICETYPE = 1
+                 ORDER BY do2.INVOICEDATE DESC)
+            FROM ARINV ar
+            LEFT JOIN PERSONDATA pd ON pd.ID = ar.CUSTOMERID
+            LEFT JOIN TERMOPMT tm ON tm.TERMID = ar.TERMSID
+            WHERE {receivable_conditions}
+            ORDER BY ar.INVOICEDATE, ar.INVOICENO
+        """, receivable_params)
+        receivable_rows = []
+        for r in cur.fetchall():
+            invoice_date_text = str(r[1])[:10] if r[1] else ""
+            due_date_text = ""
+            overdue = False
+            if invoice_date_text:
+                due_date = datetime.strptime(invoice_date_text, "%Y-%m-%d").date() + timedelta(days=int(r[10] or 0))
+                due_date_text = due_date.isoformat()
+                overdue = due_date < cutoff_date
+            receivable_rows.append({
+                "no_faktur": str(r[0] or "").strip(),
+                "tgl_faktur": invoice_date_text,
+                "no_po": str(r[2] or "").strip(),
+                "nilai_faktur": float(r[3] or 0),
+                "nilai_terbayar": float(r[4] or 0),
+                "uang_muka": float(r[5] or 0),
+                "terhutang": round(float(r[6] or 0), 2),
+                "deskripsi": str(r[7] or "").strip(),
+                "no_pelanggan": str(r[8] or "").strip(),
+                "nama_pelanggan": str(r[9] or "").strip(),
+                "jatuh_tempo": due_date_text,
+                "status": "Jatuh Tempo" if overdue else "Belum Lunas",
+                "overdue": overdue,
+                "no_pengiriman": str(r[11] or "").strip(),
+                "no_pesanan": str(r[12] or "").strip(),
+            })
+        con.close()
+
+        summary = {
+            "penerimaan": len({row["no_penerimaan"] for row in receipt_rows}),
+            "penerimaan_detail": len(receipt_rows),
+            "permintaan": len({row["no_permintaan"] for row in pr_rows}),
+            "permintaan_detail": len(pr_rows),
+            "pesanan": len({row["no_po"] for row in po_rows}),
+            "pesanan_detail": len(po_rows),
+            "pesanan_penjualan": len({row["no_so"] for row in sales_order_rows}),
+            "pesanan_penjualan_detail": len(sales_order_rows),
+            "pengiriman": len({row["no_pengiriman"] for row in delivery_rows}),
+            "pengiriman_detail": len(delivery_rows),
+            "faktur_belum_lunas": len(unpaid_invoice_rows),
+            "total_hutang_belum_lunas": round(sum(row["terhutang"] for row in unpaid_invoice_rows), 2),
+            "piutang_belum_lunas": len(receivable_rows),
+            "total_piutang_belum_lunas": round(sum(row["terhutang"] for row in receivable_rows), 2),
+        }
+        if not can_purchase:
+            for key in ("permintaan", "permintaan_detail", "pesanan", "pesanan_detail", "penerimaan", "penerimaan_detail"):
+                summary[key] = 0
+            pr_rows = []
+            po_rows = []
+            receipt_rows = []
+            unpaid_invoice_rows = []
+            summary["faktur_belum_lunas"] = 0
+            summary["total_hutang_belum_lunas"] = 0
+        if not can_sales:
+            for key in ("pesanan_penjualan", "pesanan_penjualan_detail", "pengiriman", "pengiriman_detail", "piutang_belum_lunas", "total_piutang_belum_lunas"):
+                summary[key] = 0
+            sales_order_rows = []
+            delivery_rows = []
+            receivable_rows = []
+        return jsonify({
+            "data": {
+                "permintaan": filter_record_columns("permintaan", pr_rows),
+                "pesanan": filter_record_columns("pembelian", po_rows),
+                "penerimaan": filter_record_columns("penerimaan", receipt_rows),
+                "pesanan_penjualan": sales_order_rows,
+                "pengiriman": delivery_rows,
+                "faktur_belum_lunas": unpaid_invoice_rows,
+                "piutang_belum_lunas": receivable_rows,
+            },
+            "summary": summary,
+            "date_from": date_from,
+            "date_to": date_to,
+        })
+    except Exception as e:
+        print(f"Error api_cutoff_pembelian: {e}")
+        return jsonify({"message": "Gagal memuat data cutoff pembelian", "error": str(e)}), 500
+
+
+@app.route("/api/cutoff/persediaan")
+@jwt_required()
+def api_cutoff_persediaan():
+    if not (
+        check_permission("stock")
+        or check_permission("pembelian")
+        or check_permission("permintaan")
+        or check_permission("penerimaan")
+        or check_permission("fpb")
+        or check_permission("penjualan_so")
+        or check_permission("penjualan_do")
+    ):
+        return jsonify({"message": "Akses ditolak"}), 403
+
+    date_to = str(request.args.get("date_to", "2026-11-30") or "2026-11-30").strip()
+    date_to = min(date_to, "2026-11-30")
+    try:
+        con = fdb.connect(**CUTOFF_DB_CONFIG)
+        cur = con.cursor()
+        cur.execute("""
+            SELECT
+                h.ITEMNO,
+                i.ITEMDESCRIPTION,
+                i.ITEMDESCRIPTION2,
+                i.UNIT1,
+                h.ITEMHISTID,
+                h.TXDATE,
+                h.TXTYPE,
+                h.QUANTITY,
+                h.COST,
+                h.DESCRIPTION,
+                (SELECT FIRST 1 ar.INVOICENO
+                 FROM APITMDET apdet
+                 JOIN APINV ar ON ar.APINVOICEID = apdet.APINVOICEID
+                 WHERE apdet.ITEMHISTID = h.ITEMHISTID
+                 ORDER BY ar.INVOICEDATE, ar.APINVOICEID)
+            FROM ITEMHIST h
+            JOIN (
+                SELECT ITEMNO
+                FROM ITEMHIST
+                WHERE TXDATE IS NULL OR TXDATE <= CAST(? AS DATE)
+                GROUP BY ITEMNO
+                HAVING SUM(COALESCE(QUANTITY, 0)) > 0
+            ) positive_balance ON positive_balance.ITEMNO = h.ITEMNO
+            JOIN ITEM i ON i.ITEMNO = h.ITEMNO
+            WHERE h.TXDATE IS NULL OR h.TXDATE <= CAST(? AS DATE)
+            ORDER BY h.ITEMNO, h.TXDATE, h.ITEMHISTID
+        """, [date_to, date_to])
+
+        # ITEMHIST.COST is the transaction's unit cost. Positive movements open
+        # FIFO layers; negative movements consume the oldest quantity first.
+        fifo_by_item = {}
+        active_item = None
+        layers = []
+        deficit_qty = 0.0
+
+        def flush_item():
+            if not active_item:
+                return
+            for layer in layers:
+                qty_left = float(layer["qty_left"] or 0)
+                if qty_left <= 0.0000001:
+                    continue
+                fifo_by_item.setdefault(active_item, []).append({
+                    "no_barang": layer["no_barang"],
+                    "deskripsi1": layer["deskripsi1"],
+                    "deskripsi2": layer["deskripsi2"],
+                    "satuan": layer["satuan"],
+                    "no_faktur": layer["no_faktur"],
+                    "tgl_masuk": layer["tgl_masuk"],
+                    "qty_fifo": round(qty_left, 4),
+                    "biaya_fifo": round(layer["biaya_fifo"], 6),
+                    "nilai_fifo": round(qty_left * layer["biaya_fifo"], 2),
+                    "tipe_transaksi": layer["tipe_transaksi"],
+                    "keterangan_sumber": layer["keterangan_sumber"],
+                    "itemhist_id": layer["itemhist_id"],
+                })
+
+        for row in cur.fetchall():
+            item_no = str(row[0] or "").strip()
+            if item_no != active_item:
+                flush_item()
+                active_item = item_no
+                layers = []
+                deficit_qty = 0.0
+
+            quantity = float(row[7] or 0)
+            if quantity > 0:
+                available = quantity
+                if deficit_qty > 0:
+                    offset_qty = min(available, deficit_qty)
+                    available -= offset_qty
+                    deficit_qty -= offset_qty
+                if available > 0.0000001:
+                    layers.append({
+                        "no_barang": item_no,
+                        "deskripsi1": str(row[1] or "").strip(),
+                        "deskripsi2": str(row[2] or "").strip(),
+                        "satuan": str(row[3] or "").strip(),
+                        "itemhist_id": int(row[4] or 0),
+                        "tgl_masuk": str(row[5]) if row[5] else "",
+                        "tipe_transaksi": str(row[6] or "").strip(),
+                        "qty_left": available,
+                        "biaya_fifo": float(row[8] or 0),
+                        "keterangan_sumber": str(row[9] or "").strip(),
+                        "no_faktur": str(row[10] or "").strip(),
+                    })
+            elif quantity < 0:
+                to_consume = -quantity
+                while to_consume > 0.0000001 and layers:
+                    layer = layers[0]
+                    consumed = min(to_consume, layer["qty_left"])
+                    layer["qty_left"] -= consumed
+                    to_consume -= consumed
+                    if layer["qty_left"] <= 0.0000001:
+                        layers.pop(0)
+                if to_consume > 0.0000001:
+                    deficit_qty += to_consume
+        flush_item()
+        con.close()
+
+        data = [layer for item_rows in fifo_by_item.values() for layer in item_rows]
+        data.sort(key=lambda row: (row["no_barang"].casefold(), row["tgl_masuk"], row["itemhist_id"]))
+        summary = {
+            "barang": len({row["no_barang"] for row in data}),
+            "lapisan_fifo": len(data),
+            "qty_fifo": round(sum(float(row["qty_fifo"] or 0) for row in data), 4),
+            "nilai_fifo": round(sum(float(row["nilai_fifo"] or 0) for row in data), 2),
+            "tanggal_cutoff": date_to,
+        }
+        return jsonify({"data": data, "summary": summary, "date_to": date_to})
+    except Exception as e:
+        print(f"Error api_cutoff_persediaan: {e}")
+        return jsonify({"message": "Gagal memuat persediaan cutoff", "error": str(e)}), 500
+
+
     # ─── DAFTAR PENERIMAAN ───────────────────────────────────────────────────────
 # Tabel: APINV + APITMDET + PERSONDATA + PO
 
@@ -15172,6 +15891,164 @@ def api_delivery_invoice_customer():
     finally:
         if con:
             con.close()
+
+
+@app.route("/api/flow-customer")
+@jwt_required()
+def api_flow_customer():
+    if not check_permission("akuntansi"):
+        return jsonify({"message": "Akses ditolak"}), 403
+
+    date_from = request.args.get("date_from", "").strip() or "2025-01-01"
+    date_to = request.args.get("date_to", "").strip() or datetime.now().date().isoformat()
+    search = request.args.get("search", "").strip()
+    offset = max(int(request.args.get("offset", 0)), 0)
+    limit = min(max(int(request.args.get("limit", 20)), 1), 500)
+    conditions = [
+        "ar.DELIVERYORDER = '0'",
+        "ar.INVOICETYPE = 1",
+        "(ar.ISDP IS NULL OR ar.ISDP = 0)",
+        "COALESCE(ar.GETFROMDO, 0) = 1",
+        "ar.INVOICEDATE >= ?",
+        "ar.INVOICEDATE < DATEADD(1 DAY TO CAST(? AS DATE))",
+    ]
+    params = [date_from, date_to]
+    if search:
+        conditions.append("""(
+            LOWER(COALESCE(ar.INVOICENO, '')) CONTAINING LOWER(?)
+            OR LOWER(COALESCE(pd.NAME, '')) CONTAINING LOWER(?)
+            OR LOWER(COALESCE(ar.PURCHASEORDERNO, '')) CONTAINING LOWER(?)
+        )""")
+        params.extend([search] * 3)
+    where_sql = " AND ".join(conditions)
+    con = None
+    try:
+        con = fdb.connect(**FLOW_CUSTOMER_DB_CONFIG)
+        cur = con.cursor()
+        cur.execute(f"""
+            SELECT COUNT(*)
+            FROM ARINV ar
+            LEFT JOIN PERSONDATA pd ON pd.ID = ar.CUSTOMERID
+            WHERE {where_sql}
+        """, params)
+        total = int((cur.fetchone() or [0])[0] or 0)
+        cur.execute(f"""
+            SELECT FIRST ? SKIP ?
+                ar.ARINVOICEID,
+                ar.INVOICENO,
+                pd.NAME,
+                COALESCE(ar.INVOICEAMOUNT, 0),
+                ar.INVOICEDATE,
+                (SELECT FIRST 1 so.SODATE
+                 FROM ARINV delivery
+                 JOIN ARINVDET det ON det.ARINVOICEID = delivery.ARINVOICEID
+                 JOIN SO so ON so.SOID = det.SOID
+                 WHERE delivery.CUSTOMERID = ar.CUSTOMERID
+                   AND delivery.PURCHASEORDERNO = ar.PURCHASEORDERNO
+                   AND delivery.DELIVERYORDER = '1'
+                   AND delivery.INVOICETYPE = 1
+                 ORDER BY delivery.INVOICEDATE DESC, delivery.ARINVOICEID DESC, so.SODATE DESC),
+                delivery.INVOICEDATE,
+                (SELECT MAX(a.MODIDATE)
+                 FROM AUDIT a
+                 WHERE a.SOURCE = 'AR'
+                   AND a.TRANSTYPE = 'DLV'
+                   AND a.STATUS = 1
+                   AND UPPER(TRIM(COALESCE(a.INVOICENO, ''))) = UPPER(TRIM(COALESCE(delivery.INVOICENO, '')))),
+                COALESCE(term.TERMNAME, CAST(COALESCE(term.NETDAYS, 0) AS VARCHAR(20))),
+                COALESCE(term.NETDAYS, 0),
+                (SELECT MAX(pay.PAYMENTDATE)
+                 FROM ARINVPMT invoice_payment
+                 JOIN ARPMT pay ON pay.PAYMENTID = invoice_payment.PAYMENTID
+                 WHERE invoice_payment.ARINVOICEID = ar.ARINVOICEID),
+                (SELECT SUM(COALESCE(invoice_payment.PAYMENTAMOUNT, 0))
+                 FROM ARINVPMT invoice_payment
+                 WHERE invoice_payment.ARINVOICEID = ar.ARINVOICEID)
+            FROM ARINV ar
+            LEFT JOIN PERSONDATA pd ON pd.ID = ar.CUSTOMERID
+            LEFT JOIN TERMOPMT term ON term.TERMID = ar.TERMSID
+            LEFT JOIN ARINV delivery ON delivery.ARINVOICEID = (
+                SELECT FIRST 1 delivery_match.ARINVOICEID
+                FROM ARINV delivery_match
+                WHERE delivery_match.CUSTOMERID = ar.CUSTOMERID
+                  AND delivery_match.PURCHASEORDERNO = ar.PURCHASEORDERNO
+                  AND delivery_match.DELIVERYORDER = '1'
+                  AND delivery_match.INVOICETYPE = 1
+                ORDER BY delivery_match.INVOICEDATE DESC, delivery_match.ARINVOICEID DESC
+            )
+            WHERE {where_sql}
+            ORDER BY ar.INVOICEDATE DESC, ar.INVOICENO
+        """, [limit, offset] + params)
+        source_rows = cur.fetchall()
+        manual_map = get_customer_invoice_flow([row[0] for row in source_rows])
+        data = []
+        for row in source_rows:
+            manual = manual_map.get(int(row[0]), {})
+            invoice_date = str(row[4]) if row[4] else ""
+            received_date = manual.get("invoice_received_date") or invoice_date
+            due_date = ""
+            try:
+                if received_date:
+                    due_date = (datetime.strptime(received_date[:10], "%Y-%m-%d").date() + timedelta(days=int(row[9] or 0))).isoformat()
+            except (TypeError, ValueError):
+                due_date = ""
+            data.append({
+                "arinvoice_id": int(row[0]),
+                "no_invoice": str(row[1] or "").strip(),
+                "nama_customer": str(row[2] or "").strip(),
+                "nilai_faktur": _to_float(row[3]),
+                "tanggal_so": str(row[5]) if row[5] else "",
+                "tanggal_do": str(row[6]) if row[6] else "",
+                "tanggal_do_disetujui": (str(row[7])[:10] if row[7] else manual.get("do_approved_date", "")),
+                "tanggal_invoice": invoice_date,
+                "tanggal_terima_invoice": received_date,
+                "tanggal_terima_invoice_manual": manual.get("invoice_received_date", ""),
+                "top": str(row[8] or "").strip(),
+                "net_days": int(row[9] or 0),
+                "tanggal_jatuh_tempo": due_date,
+                "tanggal_payment": str(row[10]) if row[10] else "",
+                "total_payment": _to_float(row[11]),
+            })
+        return jsonify({"data": data, "total": total})
+    except Exception as e:
+        print(f"Error api_flow_customer: {e}")
+        return jsonify({"data": [], "total": 0, "error": str(e)}), 500
+    finally:
+        if con:
+            con.close()
+
+
+@app.route("/api/flow-customer/<int:arinvoice_id>", methods=["PUT"])
+@jwt_required()
+def api_save_flow_customer(arinvoice_id):
+    if not check_permission("akuntansi"):
+        return jsonify({"message": "Akses ditolak"}), 403
+    payload = request.get_json(silent=True) or {}
+    values = {
+        "do_approved_date": str(payload.get("do_approved_date") or "").strip(),
+        "invoice_received_date": str(payload.get("invoice_received_date") or "").strip(),
+    }
+    for label, value in (("Tanggal DO disetujui", values["do_approved_date"]), ("Tanggal terima invoice", values["invoice_received_date"])):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                return jsonify({"message": f"{label} harus menggunakan format tanggal YYYY-MM-DD"}), 400
+    try:
+        con = fdb.connect(**FLOW_CUSTOMER_DB_CONFIG)
+        cur = con.cursor()
+        cur.execute("SELECT FIRST 1 ARINVOICEID FROM ARINV WHERE ARINVOICEID = ?", [arinvoice_id])
+        exists = cur.fetchone()
+        con.close()
+        if not exists:
+            return jsonify({"message": "Invoice tidak ditemukan"}), 404
+        user = get_current_user()
+        saved = save_customer_invoice_flow(arinvoice_id, values, user.get("username"))
+        audit_current_user("update_flow_customer", "akuntansi", f"Memperbarui flow customer faktur {arinvoice_id}", saved)
+        return jsonify({"message": "Flow Customer berhasil disimpan", "data": saved})
+    except Exception as e:
+        print(f"Error api_save_flow_customer: {e}")
+        return jsonify({"message": "Gagal menyimpan Flow Customer", "error": str(e)}), 500
 
 
 @app.route("/api/profit-loss")

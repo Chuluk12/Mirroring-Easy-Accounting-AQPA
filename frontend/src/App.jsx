@@ -17,6 +17,7 @@ const DaftarPermintaan = lazy(() => import('./pages/Pembelian/DaftarPermintaan')
 const DaftarPembelian = lazy(() => import('./pages/Pembelian/DaftarPembelian'))
 const DaftarPenerimaan = lazy(() => import('./pages/Pembelian/DaftarPenerimaan'))
 const DaftarFPB = lazy(() => import('./pages/Pembelian/DaftarFPB'))
+const Cutoff = lazy(() => import('./pages/Pembelian/Cutoff'))
 
 // Sub-halaman Penjualan
 const DaftarPenjualan = lazy(() => import('./pages/Penjualan/DaftarPenjualan'))
@@ -40,6 +41,7 @@ const BebanGaji = lazy(() => import('./pages/Akuntansi/BebanGaji'))
 const MonitoringMF = lazy(() => import('./pages/Akuntansi/MonitoringMF'))
 const MonitoringCF = lazy(() => import('./pages/Akuntansi/MonitoringCF'))
 const DeliveryInvoiceCustomer = lazy(() => import('./pages/Akuntansi/DeliveryInvoiceCustomer'))
+const FlowCustomer = lazy(() => import('./pages/Akuntansi/FlowCustomer'))
 const LIWPurMkt = lazy(() => import('./pages/Kolaborasi/LIWPurMkt'))
 const DaftarProject = lazy(() => import('./pages/Project/DaftarProject'))
 const LaporanProject = lazy(() => import('./pages/Project/LaporanProject'))
@@ -98,6 +100,10 @@ function AppRoutes() {
           <Route path="pembelian/penerimaan" element={<PrivateRoute module="penerimaan"><DaftarPenerimaan /></PrivateRoute>} />
           <Route path="pembelian/fpb"        element={<PrivateRoute module="fpb"><DaftarFPB /></PrivateRoute>} />
           <Route path="pembelian" element={<Navigate to={pembelianIndex} replace />} />
+          <Route path="cutoff/pembelian" element={<PrivateRoute><Cutoff /></PrivateRoute>} />
+          <Route path="cutoff/penjualan" element={<PrivateRoute><Cutoff /></PrivateRoute>} />
+          <Route path="cutoff/persediaan" element={<PrivateRoute><Cutoff /></PrivateRoute>} />
+          <Route path="cutoff" element={<Navigate to="/cutoff/pembelian" replace />} />
 
           {/* Sub-menu Penjualan */}
           <Route path="penjualan/penjualan"  element={<PrivateRoute module="penjualan_so"><DaftarPenjualan /></PrivateRoute>} />
@@ -125,6 +131,7 @@ function AppRoutes() {
           <Route path="akuntansi/monitoring-mf" element={<PrivateRoute module="akuntansi"><MonitoringMF /></PrivateRoute>} />
           <Route path="akuntansi/monitoring-cf" element={<PrivateRoute module="akuntansi"><MonitoringCF /></PrivateRoute>} />
           <Route path="akuntansi/delivery-invoice-customer" element={<PrivateRoute module="akuntansi"><DeliveryInvoiceCustomer /></PrivateRoute>} />
+          <Route path="akuntansi/flow-customer" element={<PrivateRoute module="akuntansi"><FlowCustomer /></PrivateRoute>} />
           <Route path="akuntansi" element={<Navigate to="/akuntansi/profit-loss" replace />} />
 
           {/* Sub-menu Kolaborasi */}

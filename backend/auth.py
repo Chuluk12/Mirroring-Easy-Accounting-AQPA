@@ -753,6 +753,19 @@ def ensure_delivery_time_tracking_table(cur):
         )
 
 
+def ensure_customer_invoice_flow_table(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS customer_invoice_flow (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            arinvoice_id INTEGER NOT NULL UNIQUE,
+            do_approved_date TEXT NOT NULL DEFAULT '',
+            invoice_received_date TEXT NOT NULL DEFAULT '',
+            updated_by TEXT,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+
 def ensure_sales_order_holds_table(cur):
     cur.execute("""
         CREATE TABLE IF NOT EXISTS sales_order_holds (
@@ -866,6 +879,7 @@ def init_db():
     ensure_purchase_request_remarks_table(cur)
     ensure_sales_delivery_remarks_table(cur)
     ensure_delivery_time_tracking_table(cur)
+    ensure_customer_invoice_flow_table(cur)
     ensure_sales_order_holds_table(cur)
     ensure_fee_submission_table(cur)
 
@@ -2320,6 +2334,67 @@ def save_delivery_time_tracking(arinvoice_id, values, updated_by=None):
     return {
         "arinvoice_id": normalized_id,
         **normalized,
+        "updated_by": updated_by or "",
+        "updated_at": now,
+    }
+
+
+def get_customer_invoice_flow(arinvoice_ids):
+    normalized = sorted({
+        int(value)
+        for value in arinvoice_ids
+        if str(value or "").strip().isdigit()
+    })
+    if not normalized:
+        return {}
+
+    con = sqlite3.connect(DB_PATH)
+    cur = con.cursor()
+    ensure_customer_invoice_flow_table(cur)
+    result = {}
+    for index in range(0, len(normalized), 900):
+        chunk = normalized[index:index + 900]
+        placeholders = ", ".join(["?"] * len(chunk))
+        cur.execute(f"""
+            SELECT arinvoice_id, do_approved_date, invoice_received_date, updated_by, updated_at
+            FROM customer_invoice_flow
+            WHERE arinvoice_id IN ({placeholders})
+        """, chunk)
+        for row in cur.fetchall():
+            result[int(row[0])] = {
+                "do_approved_date": row[1] or "",
+                "invoice_received_date": row[2] or "",
+                "updated_by": row[3] or "",
+                "updated_at": row[4] or "",
+            }
+    con.close()
+    return result
+
+
+def save_customer_invoice_flow(arinvoice_id, values, updated_by=None):
+    normalized_id = int(arinvoice_id)
+    do_approved_date = str(values.get("do_approved_date") or "").strip()
+    invoice_received_date = str(values.get("invoice_received_date") or "").strip()
+    now = datetime.now().isoformat(timespec="seconds")
+    con = sqlite3.connect(DB_PATH)
+    cur = con.cursor()
+    ensure_customer_invoice_flow_table(cur)
+    cur.execute("""
+        INSERT INTO customer_invoice_flow (
+            arinvoice_id, do_approved_date, invoice_received_date, updated_by, updated_at
+        ) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(arinvoice_id) DO UPDATE SET
+            do_approved_date = excluded.do_approved_date,
+            invoice_received_date = excluded.invoice_received_date,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at
+    """, (normalized_id, do_approved_date, invoice_received_date, updated_by, now))
+    con.commit()
+    con.close()
+    return {
+        "arinvoice_id": normalized_id,
+        "do_approved_date": do_approved_date,
+        "invoice_received_date": invoice_received_date,
         "updated_by": updated_by or "",
         "updated_at": now,
     }

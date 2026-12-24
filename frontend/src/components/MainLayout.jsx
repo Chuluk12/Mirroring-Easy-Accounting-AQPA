@@ -187,7 +187,7 @@ export default function MainLayout() {
       })
     }
 
-    if (hasPermission('pembelian') || hasPermission('permintaan') || hasPermission('penerimaan') || hasPermission('fpb')) {
+    if (hasPermission('pembelian') || hasPermission('permintaan') || hasPermission('penerimaan') || hasPermission('fpb') || hasPermission('penjualan_so') || hasPermission('penjualan_do')) {
       const pembelianChildren = []
       if (hasPermission('pembelian')) {
         pembelianChildren.push({ key: '/pembelian/pembelian', icon: <ShoppingCartOutlined />, label: 'Daftar Pembelian' })
@@ -208,6 +208,18 @@ export default function MainLayout() {
         label: 'Pembelian',
         children: pembelianChildren,
       })
+    }
+
+    if (hasPermission('pembelian') || hasPermission('permintaan') || hasPermission('penerimaan') || hasPermission('fpb') || hasPermission('penjualan_so') || hasPermission('penjualan_do') || hasPermission('stock')) {
+      const cutoffChildren = []
+      if (hasPermission('pembelian') || hasPermission('permintaan') || hasPermission('penerimaan') || hasPermission('fpb')) {
+        cutoffChildren.push({ key: '/cutoff/pembelian', icon: <ShoppingCartOutlined />, label: 'Pembelian' })
+      }
+      if (hasPermission('penjualan_so') || hasPermission('penjualan_do')) {
+        cutoffChildren.push({ key: '/cutoff/penjualan', icon: <ShoppingOutlined />, label: 'Penjualan' })
+      }
+      cutoffChildren.push({ key: '/cutoff/persediaan', icon: <InboxOutlined />, label: 'Persediaan' })
+      items.push({ key: 'cutoff-group', icon: <InboxOutlined />, label: 'Cutoff', children: cutoffChildren })
     }
 
     const penjualanChildren = []
@@ -294,6 +306,7 @@ export default function MainLayout() {
           { key: '/akuntansi/monitoring-mf', icon: <PartitionOutlined />, label: 'Monitoring MF' },
           { key: '/akuntansi/monitoring-cf', icon: <PartitionOutlined />, label: 'Monitoring CF' },
           { key: '/akuntansi/delivery-invoice-customer', icon: <ContainerOutlined />, label: 'Delivery Invoice TO Customer' },
+          { key: '/akuntansi/flow-customer', icon: <FileTextOutlined />, label: 'Flow Customer' },
           { key: '/akuntansi/beban-gaji', icon: <DollarOutlined />, label: <DevelopmentMenuLabel>Beban</DevelopmentMenuLabel>, disabled: true },
         ],
       })
@@ -342,6 +355,7 @@ export default function MainLayout() {
     const path = location.pathname
     if (['/stock', '/barang-baru', '/riwayat', '/riwayat-part-number'].includes(path)) return ['persediaan']
     if (path.startsWith('/pembelian')) return ['pembelian-group']
+    if (path.startsWith('/cutoff')) return ['cutoff-group']
     if (path.startsWith('/penjualan')) return ['penjualan-group']
     if (path.startsWith('/akuntansi')) return ['akuntansi-group']
     if (path.startsWith('/quotation')) return ['quotation-group']
