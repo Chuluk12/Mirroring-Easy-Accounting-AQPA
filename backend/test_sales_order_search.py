@@ -45,6 +45,19 @@ class SalesOrderTests(unittest.TestCase):
         result = self.helpers['_build_so_rows']([row])[0]
         self.assertEqual(result['shipto'], 'CUSTOMER\nSTREET 23\nBOGOR\n16820')
 
+    def test_row_mapping_includes_sales_invoice_fields(self):
+        row = [None] * 34
+        row[27] = 1
+        row[8] = 'ITEM-1'
+        result = self.helpers['_build_so_rows']([row], {
+            (1, 'ITEM-1'): {
+                'no_pengiriman': 'INV-001',
+                'tgl_pengiriman': '2026-12-28',
+            },
+        })[0]
+        self.assertEqual(result['no_invoice_penjualan'], 'INV-001')
+        self.assertEqual(result['tgl_invoice_penjualan'], '2026-12-28')
+
 
 if __name__ == '__main__':
     unittest.main()

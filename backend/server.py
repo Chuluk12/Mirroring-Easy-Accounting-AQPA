@@ -9711,6 +9711,8 @@ def _build_so_rows(rows, delivery_map=None):
             "amount":           round(net_dpp_amount, 2),
             "no_pengiriman":    delivery.get("no_pengiriman", ""),
             "tgl_pengiriman":   delivery.get("tgl_pengiriman", ""),
+            "no_invoice_penjualan": delivery.get("no_pengiriman", ""),
+            "tgl_invoice_penjualan": delivery.get("tgl_pengiriman", ""),
             "status":           status_label,
             "shipto":           _so_shipping_address([row[15], *row[30:34]]),
             "glperiod":         int(row[16] or 0),
