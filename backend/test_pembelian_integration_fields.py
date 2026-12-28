@@ -14,6 +14,10 @@ class PembelianIntegrationFieldsTests(unittest.TestCase):
         self.assertIn('"currency": str(row[32] or "").strip()', self.source)
         self.assertIn('"revision": str(row[33] or "").strip()', self.source)
 
+    def test_purchase_data_includes_invoice_number_and_date(self):
+        self.assertIn('"no_invoice_pembelian": str(row[20] or "").strip()', self.source)
+        self.assertIn('"tgl_invoice_pembelian": str(row[21]) if row[21] else ""', self.source)
+
     def test_purchase_order_status_matches_easy6_rule(self):
         module = ast.parse(self.source)
         status_function = next(

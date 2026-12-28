@@ -8554,6 +8554,8 @@ def _get_pembelian_data(options=None):
                 "so_no": str(row[19] or "").strip(),
                 "no_penerimaan_barang": str(row[20] or "").strip(),
                 "tgl_penerimaan_barang": str(row[21]) if row[21] else "",
+                "no_invoice_pembelian": str(row[20] or "").strip(),
+                "tgl_invoice_pembelian": str(row[21]) if row[21] else "",
                 **sales_ref,
                 "no_pemasok": str(row[3] or "").strip(), "nama_pemasok": str(row[4] or "").strip(),
                 "purchaser": str(row[22] or "").strip() if len(row) > 22 else "",
