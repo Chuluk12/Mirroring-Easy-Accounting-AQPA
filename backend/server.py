@@ -40,6 +40,7 @@ from auth import (
 )
 from integration import create_integration_blueprint, register_integration_docs
 from purchase_order_publisher import create_purchase_order_publisher
+from sales_order_publisher import create_sales_order_publisher, get_sales_order_invoices
 from purchase_order_request_handler import create_purchase_order_request_consumer
 from flask_apispec import FlaskApiSpec
 from apispec import APISpec
@@ -138,6 +139,12 @@ PURCHASE_ORDER_NATS_PUBLISHER = create_purchase_order_publisher(
     NATS_PURCHASE_ORDER_PUBLISH_ENABLED,
     os.getenv("NATS_PURCHASE_ORDER_LIST_SUBJECT", "production.purchase-order.list"),
     os.getenv("NATS_PURCHASE_ORDER_DETAIL_SUBJECT", "production.purchase-order.detail"),
+)
+
+SALES_ORDER_NATS_PUBLISHER = create_sales_order_publisher(
+    os.getenv("NATS_SALES_ORDER_PUBLISH_ENABLED", "0").lower() in {"1", "true", "yes"},
+    os.getenv("NATS_SALES_ORDER_LIST_SUBJECT", "production.sales-order.list"),
+    os.getenv("NATS_SALES_ORDER_DETAIL_SUBJECT", "production.sales-order.detail"),
 )
 
 # DB_CONFIG = {
@@ -10802,6 +10809,8 @@ app.register_blueprint(create_integration_blueprint(
     get_penjualan_so_item_oriented_header=_get_penjualan_so_item_oriented_header,
     get_penjualan_so_item_oriented_item=_get_penjualan_so_item_oriented_item,
     purchase_order_publisher=PURCHASE_ORDER_NATS_PUBLISHER,
+    sales_order_publisher=SALES_ORDER_NATS_PUBLISHER,
+    get_sales_order_invoices=lambda numbers: get_sales_order_invoices(lambda: fdb.connect(**DB_CONFIG), numbers),
 ))
 register_integration_docs(docs)
 

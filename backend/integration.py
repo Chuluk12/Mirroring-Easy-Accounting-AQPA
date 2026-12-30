@@ -306,6 +306,8 @@ def create_integration_blueprint(
     get_penjualan_so_item_oriented_header=None,
     get_penjualan_so_item_oriented_item=None,
     purchase_order_publisher=None,
+    sales_order_publisher=None,
+    get_sales_order_invoices=None,
 ):
     integration = Blueprint("integration", __name__, url_prefix="/api/integration")
     pembelian_columns_set = available_pembelian_columns or []
@@ -317,6 +319,21 @@ def create_integration_blueprint(
             purchase_order_publisher(kind, payload)
         except Exception:
             logging.getLogger(__name__).warning("Gagal publish Purchase Order ke NATS", exc_info=True)
+
+    def publish_sales_order(kind, payload, so_numbers):
+        if not sales_order_publisher:
+            return
+        try:
+            invoice_map = get_sales_order_invoices(so_numbers) if get_sales_order_invoices else {}
+            message = dict(payload)
+            if kind == "list":
+                message["data"] = [dict(row, faktur=invoice_map.get(str(no or "").strip(), []))
+                                   for row, no in zip(payload["data"], so_numbers)]
+            else:
+                message["faktur"] = invoice_map.get(str(so_numbers[0] or "").strip(), [])
+            sales_order_publisher(kind, message)
+        except Exception:
+            logging.getLogger(__name__).warning("Gagal publish Sales Order ke NATS", exc_info=True)
 
     def has_valid_api_key():
         supplied_key = request.headers.get("X-API-Key", "")
@@ -352,6 +369,7 @@ def create_integration_blueprint(
                 "sortby": request.args.get("sortby", "tgl_so"),
                 "sort_order": request.args.get("sort_order", "desc"),
             })
+            so_numbers = [row.get("no_so") for row in result["data"]]
             columns = requested_columns or available_columns
             result["data"] = [{column: row.get(column) for column in columns} for row in result["data"]]
             total_rows = result["total_rows"]
@@ -364,6 +382,7 @@ def create_integration_blueprint(
                 "has_next": page < total_pages,
                 "has_previous": page > 1,
             }
+            publish_sales_order("list", result, so_numbers)
             return jsonify(result)
         except ValueError as e:
             return jsonify({"message": str(e)}), 400
@@ -393,6 +412,7 @@ def create_integration_blueprint(
             columns = requested_columns or available_columns
             if "items" in result:
                 result["items"] = [{column: row.get(column) for column in columns} for row in result["items"]]
+            publish_sales_order("detail", result, [result.get("no_so", no_so)])
             return jsonify(result)
         except ValueError as e:
             return jsonify({"message": str(e)}), 400
