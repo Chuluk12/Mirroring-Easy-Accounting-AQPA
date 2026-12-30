@@ -37,6 +37,22 @@ class PembelianIntegrationFieldsTests(unittest.TestCase):
     def test_purchase_status_is_available_to_integration_response(self):
         self.assertIn('"status_pembayaran", "status",', self.source)
 
+    def test_purchase_data_supports_po_and_so_request_filters(self):
+        module = ast.parse(self.source)
+        filter_function = next(
+            (node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_purchase_order_number_filters"),
+            None,
+        )
+        self.assertIsNotNone(filter_function, "_purchase_order_number_filters harus tersedia")
+        namespace = {}
+        exec(compile(ast.Module(body=[filter_function], type_ignores=[]), "server.py", "exec"), namespace)
+        sql, params = namespace["_purchase_order_number_filters"](
+            ["PO-1", "PO-2"], ["SO-3"],
+        )
+        self.assertIn("po.PONO IN (?, ?)", sql)
+        self.assertIn("det.ITEMRESERVED9 IN (?)", sql)
+        self.assertEqual(params, ["PO-1", "PO-2", "SO-3"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,6 +40,7 @@ from auth import (
 )
 from integration import create_integration_blueprint, register_integration_docs
 from purchase_order_publisher import create_purchase_order_publisher
+from purchase_order_request_handler import create_purchase_order_request_consumer
 from flask_apispec import FlaskApiSpec
 from apispec import APISpec
 from apispec.ext.marshmallow import MarshmallowPlugin
@@ -132,6 +133,7 @@ load_env_file(Path(__file__).with_name(".env"))
 DRIVER_INTEGRATION_API_KEY = os.getenv("DRIVER_INTEGRATION_API_KEY", "").strip()
 NATS_DELIVERY_COST_ENABLED = os.getenv("NATS_DELIVERY_COST_ENABLED", "0").lower() in {"1", "true", "yes"}
 NATS_PURCHASE_ORDER_PUBLISH_ENABLED = os.getenv("NATS_PURCHASE_ORDER_PUBLISH_ENABLED", "0").lower() in {"1", "true", "yes"}
+NATS_PURCHASE_ORDER_REQUEST_ENABLED = os.getenv("NATS_PURCHASE_ORDER_REQUEST_ENABLED", "0").lower() in {"1", "true", "yes"}
 PURCHASE_ORDER_NATS_PUBLISHER = create_purchase_order_publisher(
     NATS_PURCHASE_ORDER_PUBLISH_ENABLED,
     os.getenv("NATS_PURCHASE_ORDER_LIST_SUBJECT", "production.purchase-order.list"),
@@ -8330,6 +8332,18 @@ def _purchase_order_status(closed, proceed, received_qty):
     return "Menunggu"
 
 
+def _purchase_order_number_filters(purchase_order_numbers, sales_order_numbers):
+    conditions = []
+    params = []
+    if purchase_order_numbers:
+        conditions.append(f"po.PONO IN ({', '.join('?' for _ in purchase_order_numbers)})")
+        params.extend(purchase_order_numbers)
+    if sales_order_numbers:
+        conditions.append(f"det.ITEMRESERVED9 IN ({', '.join('?' for _ in sales_order_numbers)})")
+        params.extend(sales_order_numbers)
+    return " AND ".join(conditions), params
+
+
 def _get_pembelian_data(options=None):
     options = options or request.args
     no_po     = str(options.get("no_po", "") or "").strip()
@@ -8337,6 +8351,8 @@ def _get_pembelian_data(options=None):
     search    = str(options.get("search", "") or "").strip()
     date_from = str(options.get("date_from", "") or "").strip()
     date_to   = str(options.get("date_to", "") or "").strip()
+    purchase_order_numbers = options.get("purchase_order_numbers") or []
+    sales_order_numbers = options.get("sales_order_numbers") or []
     status    = str(options.get("status", "") or "").strip()
     po_type   = str(options.get("po_type", "") or "").strip().upper()
     exclude_internal_so = str(options.get("exclude_internal_so", "")).lower() in ("1", "true", "yes")
@@ -8405,6 +8421,12 @@ def _get_pembelian_data(options=None):
         if date_to:
             conditions.append("po.PODATE <= ?")
             params_where.append(date_to)
+        number_filter_sql, number_filter_params = _purchase_order_number_filters(
+            purchase_order_numbers, sales_order_numbers,
+        )
+        if number_filter_sql:
+            conditions.append(f"({number_filter_sql})")
+            params_where.extend(number_filter_params)
         po_type_prefixes = {
             "AI-S": "AI-S-",
             "AI-SRV": "AI-SRV",
@@ -10782,6 +10804,12 @@ app.register_blueprint(create_integration_blueprint(
     purchase_order_publisher=PURCHASE_ORDER_NATS_PUBLISHER,
 ))
 register_integration_docs(docs)
+
+PURCHASE_ORDER_NATS_REQUEST_CONSUMER = create_purchase_order_request_consumer(
+    NATS_PURCHASE_ORDER_REQUEST_ENABLED,
+    os.getenv("NATS_PURCHASE_ORDER_REQUEST_SUBJECT", "production.purchase-order.request"),
+    _get_pembelian_data,
+)
 
 
 @app.route("/api/penjualan-so/<path:so_no>/hold", methods=["PUT"])
@@ -22765,6 +22793,9 @@ if __name__ == "__main__":
         ensure_delivery_order_cost_table()
         delivery_order_thread = threading.Thread(target=delivery_order_consumer, daemon=True)
         delivery_order_thread.start()
+    if PURCHASE_ORDER_NATS_REQUEST_CONSUMER is not None:
+        purchase_order_request_thread = threading.Thread(target=PURCHASE_ORDER_NATS_REQUEST_CONSUMER, daemon=True)
+        purchase_order_request_thread.start()
     thread = threading.Thread(target=background_sync)
     thread.daemon = True
     thread.start()
