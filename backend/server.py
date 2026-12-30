@@ -41,6 +41,7 @@ from auth import (
 from integration import create_integration_blueprint, register_integration_docs
 from purchase_order_publisher import create_purchase_order_publisher
 from sales_order_publisher import create_sales_order_publisher, get_sales_order_invoices
+from sales_order_request_handler import create_sales_order_request_consumer
 from purchase_order_request_handler import create_purchase_order_request_consumer
 from flask_apispec import FlaskApiSpec
 from apispec import APISpec
@@ -9603,7 +9604,7 @@ def _so_net_dpp_amount(subtotal, order_subtotal, cash_discount, cash_disc_pc):
     return subtotal * max(1 - (header_discount / order_subtotal), 0)
 
 
-def _so_where_clause(search, date_from, date_to, status, line_closed_expr="COALESCE(so.CLOSED, 0)", held_so_numbers=None):
+def _so_where_clause(search, date_from, date_to, status, line_closed_expr="COALESCE(so.CLOSED, 0)", held_so_numbers=None, sales_order_numbers=None, customer_purchase_order_numbers=None):
     """Buat WHERE clause + params untuk SO query."""
     conditions = ["det.ITEMNO IS NOT NULL"]
     params = []
@@ -9652,6 +9653,11 @@ def _so_where_clause(search, date_from, date_to, status, line_closed_expr="COALE
             params.extend(held_numbers)
         else:
             conditions.append("1 = 0")
+
+    for column, values in (("so.SONO", sales_order_numbers), ("so.PONO", customer_purchase_order_numbers)):
+        if values:
+            conditions.append(f"{column} IN ({', '.join('?' for _ in values)})")
+            params.extend(values)
 
     return " AND ".join(conditions), params
 
@@ -10320,7 +10326,10 @@ def _get_penjualan_so_data(options=None):
         cur = con.cursor()
         line_closed_expr = _so_line_closed_expr(cur)
         held_so_numbers = get_sales_order_holds(held_only=True).keys() if hold_status == "held" else None
-        where_sql, params_where = _so_where_clause(search, date_from, date_to, status, line_closed_expr, held_so_numbers)
+        where_sql, params_where = _so_where_clause(
+            search, date_from, date_to, status, line_closed_expr, held_so_numbers,
+            options.get("sales_order_numbers"), options.get("customer_purchase_order_numbers"),
+        )
         so_select = _so_select_sql(line_closed_expr)
         sql = f"""
             SELECT FIRST ? SKIP ?
@@ -10818,6 +10827,14 @@ PURCHASE_ORDER_NATS_REQUEST_CONSUMER = create_purchase_order_request_consumer(
     NATS_PURCHASE_ORDER_REQUEST_ENABLED,
     os.getenv("NATS_PURCHASE_ORDER_REQUEST_SUBJECT", "production.purchase-order.request"),
     _get_pembelian_data,
+)
+
+SALES_ORDER_NATS_REQUEST_CONSUMER = create_sales_order_request_consumer(
+    os.getenv("NATS_SALES_ORDER_REQUEST_ENABLED", "0").lower() in {"1", "true", "yes"},
+    os.getenv("NATS_SALES_ORDER_REQUEST_SUBJECT", "production.sales-order.request"),
+    _get_penjualan_so_data,
+    lambda numbers: get_sales_order_invoices(lambda: fdb.connect(**DB_CONFIG), numbers),
+    MODULE_COLUMNS["penjualan_so"],
 )
 
 
@@ -22805,6 +22822,9 @@ if __name__ == "__main__":
     if PURCHASE_ORDER_NATS_REQUEST_CONSUMER is not None:
         purchase_order_request_thread = threading.Thread(target=PURCHASE_ORDER_NATS_REQUEST_CONSUMER, daemon=True)
         purchase_order_request_thread.start()
+    if SALES_ORDER_NATS_REQUEST_CONSUMER is not None:
+        sales_order_request_thread = threading.Thread(target=SALES_ORDER_NATS_REQUEST_CONSUMER, daemon=True)
+        sales_order_request_thread.start()
     thread = threading.Thread(target=background_sync)
     thread.daemon = True
     thread.start()

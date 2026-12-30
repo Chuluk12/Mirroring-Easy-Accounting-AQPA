@@ -3,6 +3,7 @@ import ast
 from pathlib import Path
 import re
 import unittest
+from types import SimpleNamespace
 
 
 def load_helpers():
@@ -30,6 +31,42 @@ class SalesOrderTests(unittest.TestCase):
     def test_non_gte_category_search(self):
         _, params = self.helpers['_so_where_clause']('NON GTE', '', '', '')
         self.assertEqual(params[-1], 'non gte')
+
+    def test_so_and_customer_po_filters_use_bound_parameters(self):
+        where, params = self.helpers['_so_where_clause'](
+            '', '2026-12-01', '2026-12-30', '',
+            sales_order_numbers=['SO-1', 'SO-2'], customer_purchase_order_numbers=['CPO-1'],
+        )
+        self.assertIn('so.SONO IN (?, ?)', where)
+        self.assertIn('so.PONO IN (?)', where)
+        self.assertEqual(params, ['2026-12-01', '2026-12-30', 'SO-1', 'SO-2', 'CPO-1'])
+        base = self.helpers['_so_where_clause']('', '', '', '')
+        empty = self.helpers['_so_where_clause']('', '', '', '', sales_order_numbers=[], customer_purchase_order_numbers=[])
+        self.assertEqual(base, empty)
+
+    def test_getter_applies_number_filters_to_list_and_count(self):
+        source = Path(__file__).with_name('server.py')
+        tree = ast.parse(source.read_text(encoding='utf-8-sig'))
+        getter = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_get_penjualan_so_data')
+        class Cursor:
+            def __init__(self): self.calls = []
+            def execute(self, sql, params): self.calls.append((sql, params))
+            def fetchall(self): return []
+            def fetchone(self): return (0, 0)
+        cur = Cursor()
+        con = SimpleNamespace(cursor=lambda: cur, close=lambda: None)
+        ns = dict(self.helpers, fdb=SimpleNamespace(connect=lambda **_: con), DB_CONFIG={},
+                  _so_line_closed_expr=lambda _: '0', _so_select_sql=lambda _: 'so.SONO',
+                  _SO_FROM='FROM SO so', _get_so_delivery_map=lambda *_: {},
+                  _build_so_rows=lambda *_: [], get_sales_order_holds=lambda *_args, **_kwargs: {})
+        exec(compile(ast.Module(body=[getter], type_ignores=[]), str(source), 'exec'), ns)
+        ns['_get_penjualan_so_data']({'date_from': '2026-12-01', 'date_to': '2026-12-30',
+                                      'sales_order_numbers': ['SO-1'], 'customer_purchase_order_numbers': ['CPO-1']})
+        self.assertEqual(len(cur.calls), 2)
+        for sql, params in cur.calls:
+            self.assertIn('so.SONO IN (?)', sql)
+            self.assertIn('so.PONO IN (?)', sql)
+            self.assertEqual(params[-4:], ['2026-12-01', '2026-12-30', 'SO-1', 'CPO-1'])
 
     def test_shipping_address_excludes_phone_preserves_street_numbers(self):
         address = self.helpers['_so_shipping_address']([
